@@ -163,7 +163,7 @@ final class LiveFollowController {
             // Outside an event: nothing to follow.
             for activity in activities where Self.isRunning(activity) {
                 await activity.end(nil, dismissalPolicy: .immediate)
-                AppLog.notice(.live, "live.end", "Live Activity ended (no event)", ["reason": "left_event"])
+                AppLog.notice(.liveEnd, "Live Activity ended (no event)", ["reason": "left_event"])
             }
             await rescheduleReminders(nil)
             await setFollowPrompt(nil)
@@ -370,7 +370,7 @@ final class LiveFollowController {
                     style: .standard, alertConfiguration: alert, start: at
                 )
                 rememberScheduledStart(at, of: activity)
-                AppLog.notice(.live, "live.start", "Live Activity scheduled", Self.startFields(state, scheduled: true, items: day.items.count))
+                AppLog.notice(.liveStart, "Live Activity scheduled", Self.startFields(state, scheduled: true, items: day.items.count))
             } else {
                 var withPush = true
                 do {
@@ -381,13 +381,13 @@ final class LiveFollowController {
                     withPush = false
                     activity = try Activity.request(attributes: attributes, content: content, pushType: nil)
                 }
-                AppLog.notice(.live, "live.start", "Live Activity started",
+                AppLog.notice(.liveStart, "Live Activity started",
                               Self.startFields(state, scheduled: false, items: day.items.count).merging(["push": .bool(withPush)]) { _, new in new })
             }
         } catch {
             let reason = Self.startFailureReason(error)
             let ns = error as NSError
-            AppLog.warning(.live, "live.start.failed", "Live Activity didn't start (\(reason))", [
+            AppLog.warning(.liveStartFailed, "Live Activity didn't start (\(reason))", [
                 "reason": .string(reason), "domain": .string(ns.domain), "code": .int(ns.code), "scheduled": .bool(at != nil),
             ])
             PerfMetrics.shared.record(.perfLiveStartFail, detail: reason)
@@ -420,7 +420,7 @@ final class LiveFollowController {
         } else {
             await activity.update(content)
         }
-        AppLog.debug(.live, "live.update", "Live Activity updated", [
+        AppLog.debug(.liveUpdate, "Live Activity updated", [
             "mode": .string(Self.mode(state)), "has_current": .bool(state.current != nil), "has_next": .bool(state.next != nil),
             "pending": .bool(activity.activityState == .pending),
         ])
@@ -435,7 +435,7 @@ final class LiveFollowController {
         lastContent[activity.id] = nil
         let content = state.map { ActivityContent(state: $0, staleDate: nil) }
         await activity.end(content, dismissalPolicy: dismissal)
-        AppLog.notice(.live, "live.end", "Live Activity ended (\(reason))", ["reason": .string(reason), "summary": .bool(state != nil)])
+        AppLog.notice(.liveEnd, "Live Activity ended (\(reason))", ["reason": .string(reason), "summary": .bool(state != nil)])
         forgetScheduledStart(of: activity)
     }
 
@@ -482,7 +482,7 @@ final class LiveFollowController {
             for await state in activity.activityStateUpdates {
                 if state == .ended || state == .dismissed {
                     if state == .dismissed {
-                        AppLog.notice(.live, "live.end", "Live Activity dismissed", ["reason": "user"])
+                        AppLog.notice(.liveEnd, "Live Activity dismissed", ["reason": "user"])
                     }
                     self?.activityDidEnd(id)
                     break
@@ -492,7 +492,7 @@ final class LiveFollowController {
     }
 
     private func register(_ token: Data, for activityId: String) {
-        AppLog.debug(.live, "live.token", "Live Activity push token", ["action": "received"])
+        AppLog.debug(.liveToken, "Live Activity push token", ["action": "received"])
         registeredActivityId = activityId
         appState?.setLiveActivityToken(token.map { String(format: "%02x", $0) }.joined())
     }
@@ -535,7 +535,7 @@ final class LiveFollowController {
         case .skip:          name = "skip"
         case .dismissUrgent: name = "dismiss_urgent"
         }
-        AppLog.info(.live, "live.action", "Live Activity button: \(name)", ["action": .string(name)])
+        AppLog.info(.liveAction, "Live Activity button: \(name)", ["action": .string(name)])
         switch action {
         case .skip(let eventId, let itemId):
             guard appState.currentEvent?.id == eventId else { return }
@@ -591,7 +591,7 @@ final class LiveFollowController {
         }
         guard planned != lastReminders else { return }
         lastReminders = planned
-        AppLog.debug(.live, "live.reminder.scheduled", "\(planned.count) reminders scheduled", ["count": .int(planned.count)])
+        AppLog.debug(.liveReminderScheduled, "\(planned.count) reminders scheduled", ["count": .int(planned.count)])
         await Self.replaceReminders(planned, eventId: bundle?.event.id)
     }
 
@@ -666,7 +666,7 @@ final class LiveFollowController {
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, prompt.at.timeIntervalSinceNow), repeats: false)
         do {
             try await center.add(UNNotificationRequest(identifier: "attnd.follow.\(prompt.eventId)", content: content, trigger: trigger))
-            AppLog.debug(.live, "live.wake.scheduled", "Tap-to-follow notification set", ["at": .string(ISODate.string(from: prompt.at)), "reason": "follow_prompt"])
+            AppLog.debug(.liveWakeScheduled, "Tap-to-follow notification set", ["at": .string(ISODate.string(from: prompt.at)), "reason": "follow_prompt"])
         } catch {
             AppLog.caught(error, .live, "follow_prompt_add")
         }

@@ -64,7 +64,7 @@ extension EventAssistant {
             budgeted = prompt()
         }
         if !budgeted.trimmed.isEmpty {
-            AppLog.debug(.assistant, "assistant.answer", "Prompt trimmed to fit", ["trimmed": .string(budgeted.trimmed.joined(separator: ",")), "tokens": .int(budgeted.tokens)])
+            AppLog.debug(.assistantAnswer, "Prompt trimmed to fit", ["trimmed": .string(budgeted.trimmed.joined(separator: ",")), "tokens": .int(budgeted.tokens)])
         }
         await store.hub.begin(ctx)
         var text = ""
@@ -72,7 +72,7 @@ extension EventAssistant {
             text = try await stream(budgeted.text, store: store, onPartial: onPartial)
         } catch let error where String(describing: error).contains("exceededContextWindowSize") {
             // The window overflowed (the estimate was low): once more in a new session, cut harder.
-            AppLog.notice(.assistant, "assistant.error", "Context window exceeded; new session", ["kind": "context_window"])
+            AppLog.notice(.assistantError, "Context window exceeded; new session", ["kind": "context_window", "error": "context_window"])
             store.reset()
             fresh = true
             budgeted = AssistantModel.toolPrompt(input, ctx, conversation, retrieved, freshSession: true, limit: TokenBudget.freshPrompt / 2)
@@ -90,7 +90,7 @@ extension EventAssistant {
         }
         let result = await store.hub.finish()
         store.used += budgeted.tokens + TokenBudget.estimate(text) + result.toolTokens + 40
-        AppLog.debug(.assistant, "assistant.answer", "Assistant turn written in \((ContinuousClock.now - started).wholeMilliseconds) ms", [
+        AppLog.debug(.assistantAnswer, "Assistant turn written in \((ContinuousClock.now - started).wholeMilliseconds) ms", [
             "ms": .int((ContinuousClock.now - started).wholeMilliseconds), "citations": 0, "tool_calls": .int(result.calls), "fallback": false,
         ])
         return ModelTurnOutput(text: text, shown: result.shown, actions: result.actions, toolCalls: result.calls,

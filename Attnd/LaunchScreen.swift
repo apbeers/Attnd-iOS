@@ -131,6 +131,8 @@ struct LaunchScreen: View {
                 longitude: coordinate.longitude
             )
         } catch {
+            // Shown on the launch screen (offline, no events near): expected.
+            AppLog.caught(error, .net, "nearby_events", level: .warning)
             nearbyError = error.localizedDescription
             nearbyErrorIsLocation = false
         }
@@ -145,7 +147,7 @@ struct LaunchScreen: View {
         let joined = await appState.join(code: code, via: via, previewToken: previewToken)
         if !joined {
             joinError = "Event not found. Check the code or full event name and try again."
-            AppLog.warning(.ui, "ui.error.shown", "Event not found", ["kind": .string(via == "qr" ? "scan" : "lookup")])
+            AppLog.warning(.uiErrorShown, "Event not found", ["kind": .string(via == "qr" ? "scan" : "lookup")])
         }
         isJoining = false
     }
@@ -154,7 +156,7 @@ struct LaunchScreen: View {
     private func handleScannedCode(_ raw: String) async {
         guard let code = DeepLink.eventCode(fromScanned: raw) else {
             joinError = "QR code not recognised. Try entering the event code instead."
-            AppLog.warning(.ui, "ui.error.shown", "QR code not recognised", ["kind": "scan"])
+            AppLog.warning(.uiErrorShown, "QR code not recognised", ["kind": "scan"])
             return
         }
         searchQuery = code

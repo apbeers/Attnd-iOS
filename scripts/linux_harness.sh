@@ -14,7 +14,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PKG="$ROOT/build/linux-harness"
 TESTS=(PlannerFixture AssistantFixture AssistantRouterTests ConversationContextTests PlanProposalTests
        AssistantFlowTests MyScheduleTests LiveFollowTests AssistantBlocksTests AssistantExtrasTests PlanEditingTests PlanRequestTests PlannerTests
-       ComponentTests AssistantEvalData AssistantEval AssistantEvalTests)
+       ComponentTests AssistantEvalData AssistantEval AssistantEvalTests LogCatalogueTests)
 [[ -n "${HARNESS_TESTS:-}" ]] && read -r -a TESTS <<< "$HARNESS_TESTS"
 APPLE='^import (SwiftUI|UIKit|MapKit|CoreLocation|ActivityKit|AppIntents|FoundationModels|MetricKit|Security|CryptoKit|Network|os|Observation|DeviceCheck|WebKit|VisionKit|Vision|ImageIO|UserNotifications|CoreSpotlight|CoreImage|UniformTypeIdentifiers)$'
 SKIP=(APIClient.swift Diagnostics.swift Helpers.swift)
@@ -39,15 +39,28 @@ done
   echo 'func CFGetTypeID(_ n: NSNumber) -> Int { String(cString: n.objCType) == "c" ? 1 : 0 }'
   echo 'func CFBooleanGetTypeID() -> Int { 1 }'
   echo 'protocol ActivityAttributes: Decodable, Encodable { associatedtype ContentState: Codable & Hashable }'
+  # AppLog.swift (os, Network) isn't compiled here: a silent facade with the same signatures.
+  echo 'enum AppLog {'
+  echo '  static func log(_ event: LogEvent, _ msg: @autoclosure () -> String = "", _ fields: @autoclosure () -> LogFields = [:]) {}'
+  echo '  static func log(_ level: LogLevel, _ event: LogEvent, _ msg: @autoclosure () -> String = "", _ fields: @autoclosure () -> LogFields = [:]) {}'
+  for level in trace debug info notice warning error fault; do
+    echo "  static func $level(_ event: LogEvent, _ msg: @autoclosure () -> String = \"\", _ fields: @autoclosure () -> LogFields = [:]) {}"
+  done
+  echo '  static func caught(_ error: Error, _ cat: LogCategory, _ context: String, level: LogLevel = .error, _ fields: @autoclosure () -> LogFields = [:]) {}'
+  echo '}'
   awk '/^\/\/ MARK: - ISO 8601 parsing/{on=1} /^\/\/ MARK: - Deep links/{on=0} on' "$ROOT/Attnd/Helpers.swift"
 } > "$PKG/Sources/Attnd/LinuxShims.swift"
 for t in "${TESTS[@]}"; do cp "$ROOT/AttndTests/$t.swift" "$PKG/Tests/AttndTests/"; done
+# Data for LogCatalogueTests: the catalogue JSON and the app's sources (scanned, not compiled).
+cp -R "$ROOT/AttndTests/Resources" "$PKG/Tests/AttndTests/Resources"
+mkdir -p "$PKG/Tests/AttndTests/AppSources" && cp "$ROOT"/Attnd/*.swift "$PKG/Tests/AttndTests/AppSources/"
 cat > "$PKG/Package.swift" <<'SWIFT'
 // swift-tools-version:6.0
 import PackageDescription
 let package = Package(name: "Attnd", targets: [
   .target(name: "Attnd", swiftSettings: [.swiftLanguageMode(.v6)]),
-  .testTarget(name: "AttndTests", dependencies: ["Attnd"], swiftSettings: [.swiftLanguageMode(.v6)]),
+  .testTarget(name: "AttndTests", dependencies: ["Attnd"], exclude: ["Resources", "AppSources"],
+              swiftSettings: [.swiftLanguageMode(.v6)]),
 ])
 SWIFT
 FILTER=()

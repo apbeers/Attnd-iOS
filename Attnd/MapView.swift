@@ -719,7 +719,7 @@ enum MapRenderTiming {
         done = true
         self.interval = nil
         let ms = AppSignpost.end(interval, ["pins": .int(pins)])
-        AppLog.info(.map, "map.first_render", "Map ready in \(ms) ms", ["ms": .int(ms), "pins": .int(pins), "clustered": .bool(clustered)])
+        AppLog.info(.mapFirstRender, "Map ready in \(ms) ms", ["ms": .int(ms), "pins": .int(pins), "clustered": .bool(clustered)])
         PerfMetrics.shared.record(.perfMapFirstRender, detail: PerfBucket.mapFirstRender(ms: ms))
     }
 }

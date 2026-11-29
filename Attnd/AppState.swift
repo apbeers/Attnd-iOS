@@ -174,7 +174,7 @@ final class AppState {
             if hasAppliedDefaultTab {
                 track(.tabView, detail: selectedTab.rawValue)
             }
-            AppLog.debug(.ui, "ui.screen", "Tab \(selectedTab.screenName)", ["name": .string(selectedTab.screenName)])
+            AppLog.debug(.uiScreen, "Tab \(selectedTab.screenName)", ["name": .string(selectedTab.screenName)])
         }
     }
 
@@ -186,7 +186,11 @@ final class AppState {
                 track(.tabView, detail: detail)
             }
             if oldValue != presentedSheet, let sheet = presentedSheet {
-                AppLog.debug(.ui, "ui.screen", "Sheet \(sheet.screenName)", ["name": .string(sheet.screenName)])
+                AppLog.debug(.uiScreen, "Sheet \(sheet.screenName)", ["name": .string(sheet.screenName)])
+            }
+            if oldValue != nil, presentedSheet == nil {
+                // Records' `screen` is the tab again.
+                AppLog.setScreen(selectedTab.screenName)
             }
         }
     }
@@ -424,7 +428,7 @@ final class AppState {
         assistant.appState = self
         refreshOnDeviceModel()
         if handedOver {
-            AppLog.notice(.lifecycle, "lifecycle.event.joined", "Opened the App Clip's event", ["via": "app_clip"])
+            AppLog.notice(.lifecycleEventJoined, "Opened the App Clip's event", ["event_id": .int(currentEvent?.id ?? 0), "via": "app_clip"])
         }
     }
 
@@ -435,7 +439,7 @@ final class AppState {
         Self.modelReady = ready
         guard hasAssistant != ready else { return }
         hasAssistant = ready
-        AppLog.info(.planner, "planner.availability", "On-device model \(ready ? "available" : "unavailable")", [
+        AppLog.info(.plannerAvailability, "On-device model \(ready ? "available" : "unavailable")", [
             "status": .string(ready ? "available" : "unavailable"),
         ])
         if !ready { assistant.closePage() }
@@ -453,7 +457,7 @@ final class AppState {
         do {
             let status = try await APIClient.shared.appStatus()
             appStatus = status
-            AppLog.notice(.lifecycle, "lifecycle.update_prompt", "Update: \(status.update.rawValue)", [
+            AppLog.notice(.lifecycleUpdatePrompt, "Update: \(status.update.rawValue)", [
                 "update": .string(status.update.rawValue), "min_version": .string(status.minVersion ?? ""),
                 "latest_version": .string(status.latestVersion ?? ""),
             ])
@@ -467,7 +471,7 @@ final class AppState {
     }
 
     private func handleUpdateRequired() async {
-        AppLog.warning(.lifecycle, "lifecycle.update_prompt", "This build's API version is retired", ["update": "required"])
+        AppLog.warning(.lifecycleUpdatePrompt, "This build's API version is retired", ["update": "required"])
         var status = (try? await APIClient.shared.appStatus()) ?? appStatus
         status.update = .required
         appStatus = status
@@ -544,7 +548,7 @@ final class AppState {
         await restoreSavedEventIfNeeded()
         if currentEvent != nil {
             if let event = currentEvent {
-                AppLog.notice(.lifecycle, "lifecycle.event.joined", "Reopened the saved event", ["event_id": .int(event.id), "via": "rejoin"])
+                AppLog.notice(.lifecycleEventJoined, "Reopened the saved event", ["event_id": .int(event.id), "via": "rejoin"])
             }
             track(.appOpen)
             Task { await self.ensureJoined() }
@@ -552,7 +556,7 @@ final class AppState {
             return
         }
         guard let code = savedEventCode else {
-            AppLog.debug(.ui, "ui.screen", "Launch screen", ["name": "launch"])
+            AppLog.debug(.uiScreen, "Launch screen", ["name": "launch"])
             return
         }
         do {
@@ -560,12 +564,12 @@ final class AppState {
             await joinEvent(event, via: "rejoin")
             track(.appOpen)
         } catch APIError.notFound {
-            AppLog.notice(.lifecycle, "lifecycle.event.left", "The saved event is gone (404)", ["event_id": 0, "reason": "404"])
+            AppLog.notice(.lifecycleEventLeft, "The saved event is gone (404)", ["event_id": 0, "reason": "404"])
             savedEventCode = nil
         } catch {
             // Offline or server trouble with nothing saved on disk: show the launch screen
             // but keep the code, so the next launch tries again.
-            AppLog.caught(error, .lifecycle, "rejoin_lookup")
+            AppLog.caught(error, .lifecycle, "rejoin_lookup", level: .warning)
         }
     }
 
@@ -589,7 +593,7 @@ final class AppState {
         let started = ContinuousClock.now
         guard let restored = await EventStore.shared.load() else { return }
         let ms = (ContinuousClock.now - started).wholeMilliseconds
-        AppLog.info(.storage, "storage.bundle.restored", "Saved event read in \(ms) ms", [
+        AppLog.info(.storageBundleRestored, "Saved event read in \(ms) ms", [
             "ms": .int(ms), "bytes": .int(restored.0.bundleJSON.count), "content_version": .int(restored.1.contentVersion),
             "age_s": .int(restored.0.lastRefreshed.map { Int(Date.now.timeIntervalSince($0)) } ?? -1),
         ])
@@ -766,14 +770,14 @@ final class AppState {
         }
         if currentEvent?.id != event.id {
             if let old = currentEvent {
-                AppLog.notice(.lifecycle, "lifecycle.event.left", "Switching events", ["event_id": .int(old.id), "reason": "switch"])
+                AppLog.notice(.lifecycleEventLeft, "Switching events", ["event_id": .int(old.id), "reason": "switch"])
             }
             // Send the old event's counts before switching.
             usage.flush()
             resetContent()
             deleteSavedEvent()
         }
-        AppLog.notice(.lifecycle, "lifecycle.event.joined", "Joined event \(event.id)", ["event_id": .int(event.id), "via": .string(via)])
+        AppLog.notice(.lifecycleEventJoined, "Joined event \(event.id)", ["event_id": .int(event.id), "via": .string(via)])
         if pendingLeaveEventIds.contains(event.id) { pendingLeaveEventIds.removeAll { $0 == event.id } }
         savedEventCode = event.eventCode
         currentEvent = event
@@ -795,21 +799,21 @@ final class AppState {
             if currentEvent?.id == event.id { joinedEventId = event.id }
             if token != nil { pendingPreviewToken = nil }
             if answer.preview == true, currentEvent?.id == event.id {
-                AppLog.notice(.lifecycle, "lifecycle.event.joined", "Joined as the organizer's preview phone",
+                AppLog.notice(.lifecycleEventJoined, "Joined as the organizer's preview phone",
                               ["event_id": .int(event.id), "via": "preview"])
                 previewEventId = event.id
                 updatePreviewPolling()
             }
         } catch {
             // Retried later; the bundle works without it.
-            AppLog.caught(error, .net, "join")
+            AppLog.caught(error, .net, "join", level: .warning)
         }
     }
 
     func leaveEvent() async {
         previewEventId = nil
         updatePreviewPolling()
-        AppLog.notice(.lifecycle, "lifecycle.event.left", "Left the event", ["event_id": .int(currentEvent?.id ?? 0), "reason": "user"])
+        AppLog.notice(.lifecycleEventLeft, "Left the event", ["event_id": .int(currentEvent?.id ?? 0), "reason": "user"])
         usage.flush()
         savedEventCode = nil
         if let event = currentEvent {
@@ -828,7 +832,7 @@ final class AppState {
     /// (`APIClient.serverHost` is fixed per process).
     func switchServer(to choice: ServerSwitch.Choice) async {
         guard ServerSwitch.isSwitchable else { return }
-        AppLog.notice(.lifecycle, "lifecycle.server_switch", "Server switch for the next launch", ["to": .string(choice.rawValue)])
+        AppLog.notice(.lifecycleServerSwitch, "Server switch for the next launch", ["to": .string(choice.rawValue)])
         if currentEvent != nil { await leaveEvent() }
         await sendPendingLeaves()
         pendingLeaveEventIds = []
@@ -872,7 +876,7 @@ final class AppState {
 
     /// The event is gone (404 from the bundle): forget it and return to the launch screen.
     private func forgetEvent() {
-        AppLog.notice(.lifecycle, "lifecycle.event.left", "The event is gone (404): back to the launch screen",
+        AppLog.notice(.lifecycleEventLeft, "The event is gone (404): back to the launch screen",
                       ["event_id": .int(currentEvent?.id ?? 0), "reason": "404"])
         usage.flush()
         savedEventCode = nil
@@ -968,14 +972,14 @@ final class AppState {
                 bundleData = data
                 apply(bundle)
                 saveEvent()
-                AppLog.info(.net, "net.bundle.applied", "Bundle v\(bundle.contentVersion) applied", [
+                AppLog.info(.netBundleApplied, "Bundle v\(bundle.contentVersion) applied", [
                     "content_version": .int(bundle.contentVersion), "previous_version": .int(previous ?? -1),
                     "source": .string(source.rawValue), "bytes": .int(data.count),
                     "locations": .int(bundle.locations.count), "items": .int(bundle.schedule.count),
                     "notifications": .int(bundle.notifications.count),
                 ])
             case .notModified:
-                AppLog.debug(.net, "net.bundle.not_modified", "Bundle unchanged (304)", [
+                AppLog.debug(.netBundleNotModified, "Bundle unchanged (304)", [
                     "content_version": .int(contentVersion ?? -1), "source": .string(source.rawValue),
                 ])
                 if lastSavedRefresh.map({ now.timeIntervalSince($0) >= Self.refreshSaveInterval }) ?? true {
@@ -1195,7 +1199,7 @@ final class AppState {
         // joined works offline (`join(code:)` needs no lookup then).
         await restoreSavedEventIfNeeded()
         if let shared = SharedPlanLink.parse(url) {
-            AppLog.info(.lifecycle, "lifecycle.deep_link", "Opened by a shared plan link", ["kind": "open", "target": "/p/{code}/{payload}/"])
+            AppLog.info(.lifecycleDeepLink, "Opened by a shared plan link", ["kind": "open", "target": "/p/{code}/{payload}/"])
             guard await join(code: shared.eventCode, via: "link") else { return }
             if let payload = shared.payload {
                 pendingSharedPlan = PendingSharedPlan(eventCode: shared.eventCode, payload: payload, receivedAt: .now)
@@ -1205,7 +1209,7 @@ final class AppState {
             return
         }
         guard let code = DeepLink.eventCode(from: url) else { return }
-        AppLog.info(.lifecycle, "lifecycle.deep_link", "Opened by a join link", ["kind": "join", "target": "/join/{id}/"])
+        AppLog.info(.lifecycleDeepLink, "Opened by a join link", ["kind": "join", "target": "/join/{id}/"])
         await join(code: code, via: "link", previewToken: DeepLink.previewToken(from: url))
     }
 
@@ -1264,7 +1268,7 @@ final class AppState {
             return true
         }
         let granted = await Self.requestNotificationAuthorization()
-        AppLog.notice(.push, "push.permission", "Alert permission \(granted ? "granted" : "denied")",
+        AppLog.notice(.pushPermission, "Alert permission \(granted ? "granted" : "denied")",
                       ["status": .string(granted ? "granted" : "denied"), "asked": true])
         notificationsEnabled = granted
         registerForRemoteNotifications()
@@ -1285,7 +1289,7 @@ final class AppState {
     func updatePushToken(_ token: String) {
         pushRegistrationFailed = false
         // Never the token itself.
-        AppLog.info(.push, "push.token", "APNs token received", ["kind": "apns", "changed": .bool(token != pushToken), "length": .int(token.count)])
+        AppLog.info(.pushToken, "APNs token received", ["kind": "apns", "changed": .bool(token != pushToken), "length": .int(token.count)])
         guard !token.isEmpty, token != pushToken else { return }
         pushToken = token
         Task { await syncDevice() }
@@ -1295,7 +1299,7 @@ final class AppState {
     func pushRegistrationDidFail(_ error: Error? = nil) {
         pushRegistrationFailed = true
         let ns = error.map { $0 as NSError }
-        AppLog.warning(.push, "push.token.failed", "APNs registration failed: polling every 60 s", [
+        AppLog.warning(.pushTokenFailed, "APNs registration failed: polling every 60 s", [
             "error": .string(ns?.localizedDescription ?? "unknown"), "domain": .string(ns?.domain ?? ""), "code": .int(ns?.code ?? 0),
         ])
     }
@@ -1322,18 +1326,18 @@ final class AppState {
             lastDeviceSyncBody = body
             if change != .unchanged, liveActivityToken == token { liveActivityTokenSynced = true }
             deviceSyncPending = false
-            AppLog.info(.net, "net.device.registered", "Device registered", [
+            AppLog.info(.netDeviceRegistered, "Device registered", [
                 "status": 200, "has_push_token": .bool(pushToken != nil), "subscribed": .bool(notificationsEnabled),
                 "has_live_activity_token": .bool(liveActivityToken != nil),
             ])
             if change != .unchanged {
-                AppLog.info(.live, "live.token", "Live Activity token sent", ["action": .string(token == nil ? "cleared" : "sent"), "status": 200])
+                AppLog.info(.liveToken, "Live Activity token sent", ["action": .string(token == nil ? "cleared" : "sent"), "status": 200])
             }
         } catch {
             // Retried with the next registration (launch, token change, Live Activity update) or
             // after the next successful bundle refresh.
             deviceSyncPending = true
-            AppLog.caught(error, .push, "device_registration")
+            AppLog.caught(error, .push, "device_registration", level: .warning)
         }
     }
 
@@ -1341,7 +1345,7 @@ final class AppState {
     func setLiveActivityToken(_ hex: String?) {
         let token = APIClient.nonEmpty(hex)
         guard token != liveActivityToken || !liveActivityTokenSynced else { return }
-        AppLog.info(.live, "live.token", token == nil ? "Live Activity token cleared" : "Live Activity token received",
+        AppLog.info(.liveToken, token == nil ? "Live Activity token cleared" : "Live Activity token received",
                     ["action": .string(token == nil ? "cleared" : "received")])
         liveActivityToken = token
         liveActivityTokenSynced = false
@@ -1356,7 +1360,7 @@ final class AppState {
     @discardableResult
     func handlePush(_ payload: PushPayload, opened: Bool) async -> Bool {
         let received = ContinuousClock.now
-        AppLog.info(.push, opened ? "push.opened" : "push.received", "Push \(payload.kindName)\(opened ? " opened" : "")", {
+        AppLog.info(opened ? .pushOpened : .pushReceived, "Push \(payload.kindName)\(opened ? " opened" : "")", {
             var fields: LogFields = ["type": .string(payload.kindName)]
             if let version = payload.contentVersion { fields["content_version"] = .int(version) }
             if let id = payload.notificationId { fields["notification_id"] = .int(id) }
@@ -1364,7 +1368,7 @@ final class AppState {
             return fields
         }())
         guard let eventId = payload.eventId else {
-            AppLog.warning(.push, "push.dropped", "Push without an event", ["type": .string(payload.kindName), "reason": "no_event"])
+            AppLog.warning(.pushDropped, "Push without an event", ["type": .string(payload.kindName), "reason": "no_event"])
             return false
         }
         if opened, currentEvent == nil || currentEvent?.id == eventId {
@@ -1381,7 +1385,7 @@ final class AppState {
             return false
         }
         guard current.id == eventId else {
-            AppLog.info(.push, "push.handled", "Push for another event", ["type": .string(payload.kindName), "action": "ignored_other_event"])
+            AppLog.info(.pushHandled, "Push for another event", ["type": .string(payload.kindName), "action": "ignored_other_event"])
             return false
         }
         if opened, shows(.notifications) {
@@ -1390,7 +1394,7 @@ final class AppState {
         }
         if payload.kind == .contentUpdated, !opened {
             guard ContentUpdatePolicy.shouldRefresh(pushedVersion: payload.contentVersion, currentVersion: contentVersion) else {
-                AppLog.info(.push, "push.handled", "content_updated: already current", [
+                AppLog.info(.pushHandled, "content_updated: already current", [
                     "type": .string(payload.kindName), "action": "skipped_not_newer",
                     "ms": .int((ContinuousClock.now - received).wholeMilliseconds),
                 ])
@@ -1403,7 +1407,7 @@ final class AppState {
             let ms = (ContinuousClock.now - received).wholeMilliseconds
             PerfMetrics.shared.record(.perfPushRefreshDelay, detail: PerfBucket.pushRefreshDelay(ms: ms))
             await diskTask?.value
-            AppLog.info(.push, "push.handled", "content_updated: refreshed in \(ms) ms", [
+            AppLog.info(.pushHandled, "content_updated: refreshed in \(ms) ms", [
                 "type": .string(payload.kindName), "action": "refreshed", "ms": .int(ms), "delay_ms": .int(delay.wholeMilliseconds),
             ])
             return true
@@ -1411,7 +1415,7 @@ final class AppState {
             await refreshBundle(source: .push)
         }
         await diskTask?.value
-        AppLog.info(.push, "push.handled", "Push handled", [
+        AppLog.info(.pushHandled, "Push handled", [
             "type": .string(payload.kindName), "action": .string(opened ? "shown" : "refreshed"),
             "ms": .int((ContinuousClock.now - received).wholeMilliseconds),
         ])
@@ -1453,7 +1457,7 @@ final class AppState {
             if let bundle = currentBundle { _ = personal.updateSchedule { $0.fillFingerprints(bundle) } }
             savePersonalState()
             flushPersonalState()
-            AppLog.debug(.ui, "ui.action", "My schedule migrated", ["name": "schedule_migrate", "count": .int(personal.schedule.entries.count)])
+            AppLog.debug(.uiAction, "My schedule migrated", ["name": "schedule_migrate", "count": .int(personal.schedule.entries.count)])
         }
         if legacy != nil { planner.deleteLegacy(eventId) }
         refreshDerivedPlan()
@@ -1742,7 +1746,7 @@ final class AppState {
 
     func setFollowOnLockScreen(_ on: Bool) {
         guard currentEvent != nil, personal.followOnLockScreen != on else { return }
-        AppLog.notice(.live, "live.follow.changed", on ? "Follow on Lock Screen on" : "Follow on Lock Screen off", ["on": .bool(on), "default": false])
+        AppLog.notice(.liveFollowChanged, on ? "Follow on Lock Screen on" : "Follow on Lock Screen off", ["on": .bool(on), "default": false])
         personal.followOnLockScreen = on
         savePersonalState()
         liveFollowNeedsUpdate()
@@ -1817,7 +1821,7 @@ final class AppState {
                 case .wait(let seconds):
                     if seconds > 0 { try await Task.sleep(for: .seconds(seconds)) }
                 case .stop:
-                    AppLog.notice(.lifecycle, "lifecycle.event.joined", "No longer the preview phone",
+                    AppLog.notice(.lifecycleEventJoined, "No longer the preview phone",
                                   ["event_id": .int(event.id), "via": "preview_ended"])
                     previewEventId = nil
                     return
@@ -1825,7 +1829,8 @@ final class AppState {
             } catch is CancellationError {
                 return
             } catch {
-                AppLog.caught(error, .net, "preview_changes")
+                // Retried every 15 s while the preview phone polls: expected offline.
+                AppLog.caught(error, .net, "preview_changes", level: .notice)
                 try? await Task.sleep(for: .seconds(15))
             }
         }
@@ -1899,10 +1904,10 @@ final class AppState {
         case .locationView, .scheduleItemView:
             // Detail screens (tabs and sheets log themselves).
             let name = metric == .locationView ? "location" : "schedule_item"
-            AppLog.debug(.ui, "ui.screen", "\(name) \(detail ?? "")", ["name": .string(name), "id": .string(detail ?? "")])
+            AppLog.debug(.uiScreen, "\(name) \(detail ?? "")", ["name": .string(name), "id": .string(detail ?? "")])
         case .locationHeart, .scheduleItemHeart, .locationUnheart, .scheduleItemUnheart, .refresh:
             let name = metric == .refresh ? "refresh" : (metric == .locationHeart || metric == .scheduleItemHeart ? "heart" : "unheart")
-            AppLog.debug(.ui, "ui.action", name, ["name": .string(name), "id": .string(detail ?? "")])
+            AppLog.debug(.uiAction, name, ["name": .string(name), "id": .string(detail ?? "")])
         default:
             break
         }
@@ -2010,9 +2015,9 @@ final class UsageReporter {
                 for chunk in UsageAggregator.chunks(entries) {
                     do {
                         try await sender(eventId, chunk)
-                        AppLog.debug(.net, "net.usage.flushed", "Usage batch sent", ["entries": .int(chunk.count), "status": 200])
+                        AppLog.debug(.netUsageFlushed, "Usage batch sent", ["entries": .int(chunk.count), "status": 200])
                     } catch {
-                        AppLog.debug(.net, "net.usage.flushed", "Usage batch failed (retried once)", [
+                        AppLog.debug(.netUsageFlushed, "Usage batch failed (retried once)", [
                             "entries": .int(chunk.count), "status": 0, "retry": .bool(false),
                         ])
                         failed.append(Batch(eventId: eventId, entries: chunk))
@@ -2062,7 +2067,7 @@ actor EventStore {
             let saved = try SavedEvent.decode(data)
             return (saved, try saved.decodedBundle())
         } catch {
-            AppLog.error(.storage, "storage.bundle.failed", "The saved event could not be read", {
+            AppLog.error(.storageBundleFailed, "The saved event could not be read", {
                 var fields = LogRedaction.errorFields(error)
                 fields["op"] = "restore"
                 fields["error"] = .string(String(describing: type(of: error)))
@@ -2084,10 +2089,10 @@ actor EventStore {
             StorageDirectory.prepare(directory)
             try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             let ms = (ContinuousClock.now - started).wholeMilliseconds
-            AppLog.debug(.storage, "storage.bundle.saved", "Saved event written (\(data.count) bytes, \(ms) ms)",
+            AppLog.debug(.storageBundleSaved, "Saved event written (\(data.count) bytes, \(ms) ms)",
                          ["bytes": .int(data.count), "ms": .int(ms), "content_version": .int(contentVersion ?? -1)])
         } catch {
-            AppLog.error(.storage, "storage.bundle.failed", "The saved event could not be written", {
+            AppLog.error(.storageBundleFailed, "The saved event could not be written", {
                 var fields = LogRedaction.errorFields(error)
                 fields["op"] = "save"
                 fields["error"] = .string(String(describing: type(of: error)))
@@ -2215,7 +2220,7 @@ actor ImageStore {
             guard !tooLarge.contains(url), let file = fileURL(for: url) else { return false }
             return !FileManager.default.fileExists(atPath: file.path)
         }
-        AppLog.debug(.storage, "storage.images.prefetch", "Images: \(urls.count) referenced, \(todo.count) fetched", [
+        AppLog.debug(.storageImagesPrefetch, "Images: \(urls.count) referenced, \(todo.count) fetched", [
             "total": .int(urls.count), "fetched": .int(todo.count), "failed": .int(allFetched && !missing ? 0 : 1),
             "ms": .int((ContinuousClock.now - started).wholeMilliseconds),
         ])
@@ -2269,14 +2274,14 @@ actor ImageStore {
         do {
             (temporary, response) = try await session.download(from: url)
         } catch {
-            AppLog.warning(.net, "net.image.failed", "Image download failed", [
+            AppLog.warning(.netImageFailed, "Image download failed", [
                 "error": .string((error as? URLError).map(LogRedaction.urlErrorKind) ?? "other"), "status": 0,
             ])
             return false
         }
         defer { try? FileManager.default.removeItem(at: temporary) }
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            AppLog.warning(.net, "net.image.failed", "Image download failed (\((response as? HTTPURLResponse)?.statusCode ?? 0))",
+            AppLog.warning(.netImageFailed, "Image download failed (\((response as? HTTPURLResponse)?.statusCode ?? 0))",
                            ["error": "http", "status": .int((response as? HTTPURLResponse)?.statusCode ?? 0)])
             return false
         }
@@ -2297,6 +2302,8 @@ actor ImageStore {
             }
             return true
         } catch {
+            // The image is shown from memory and fetched again next time.
+            AppLog.caught(error, .storage, "image_store", level: .warning)
             return false
         }
     }

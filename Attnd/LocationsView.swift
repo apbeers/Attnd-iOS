@@ -420,7 +420,7 @@ struct SearchUsageCounting: ViewModifier {
             let started = ContinuousClock.now
             let results = index.search(query, now: .now).count
             let ms = (ContinuousClock.now - started).wholeMilliseconds
-            AppLog.debug(.search, "search.query", "Search: \(results) results in \(ms) ms", LogRedaction.textFields(query).merging([
+            AppLog.debug(.searchQuery, "Search: \(results) results in \(ms) ms", LogRedaction.textFields(query).merging([
                 "results": .int(results), "ms": .int(ms), "source": .string(source),
                 "time_words": .bool(!EventSearch.parse(query).timeFilters.isEmpty),
             ]) { _, new in new })

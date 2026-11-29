@@ -157,7 +157,7 @@ extension AppState {
         planner.isPlanning = true
         planner.error = nil
         defer { planner.isPlanning = false }
-        AppLog.info(.planner, "planner.request", "Plan request", LogRedaction.textFields(trimmed))
+        AppLog.info(.plannerRequest, "Plan request", LogRedaction.textFields(trimmed))
         let now = Date.now
         let rules = PlanRequest.heuristic(trimmed, bundle: bundle, now: now)
         let modelStarted = ContinuousClock.now
@@ -172,7 +172,7 @@ extension AppState {
             model = nil
         }
         let modelMs = (ContinuousClock.now - modelStarted).wholeMilliseconds
-        AppLog.info(.planner, "planner.extract", "Preferences read in \(modelMs) ms", [
+        AppLog.info(.plannerExtract, "Preferences read in \(modelMs) ms", [
             "ms": .int(modelMs), "ok": .bool(model != nil), "model": .string(model != nil ? "foundation_models" : "rules"),
             "liked_tags": .int(model?.likedTags.count ?? rules.likedTags.count),
             "disliked_tags": .int(model?.dislikedTags.count ?? rules.dislikedTags.count),
@@ -192,7 +192,7 @@ extension AppState {
             planner.error = Self.alreadyInScheduleMessage
         }
         PerfMetrics.shared.record(.perfPlannerMs, detail: PerfBucket.planner(ms: ms))
-        AppLog.info(.planner, "planner.run", "Plan with \(plan.itemIds.count) items in \(ms) ms", [
+        AppLog.info(.plannerRun, "Plan with \(plan.itemIds.count) items in \(ms) ms", [
             "ms": .int(ms), "items": .int(plan.itemIds.count), "days": .int(plan.days.count),
             "pace": .string(String(describing: preferences.pace)),
         ])

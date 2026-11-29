@@ -460,7 +460,7 @@ final class APIClient: Sendable {
         case 401:
             // Token expired or invalid — invalidate and retry once.
             guard !isRetry else { throw APIError.unauthorized }
-            AppLog.info(.net, "net.request.retry", "\(method) \(template): 401, re-attesting", [
+            AppLog.info(.netRequestRetry, "\(method) \(template): 401, re-attesting", [
                 "path": .string(template), "req_id": .string(requestId), "reason": "401",
             ])
             if attest { await AttestationManager.shared.invalidateToken() }
@@ -487,11 +487,18 @@ final class APIClient: Sendable {
     /// Errors and HTTP ≥ 400 are also counted as `perf_api_error` (API-014). `template` is the
     /// path with ids as `{id}` and no query.
     private func perform(_ request: URLRequest, template: String, requestId: String, attempt: Int = 1) async throws -> (Data, HTTPURLResponse) {
+        // Every line logged while the call runs carries its `req_id` (LogContext), as the server's do.
+        try await LogContext.$requestId.withValue(requestId) {
+            try await performLogged(request, template: template, requestId: requestId, attempt: attempt)
+        }
+    }
+
+    private func performLogged(_ request: URLRequest, template: String, requestId: String, attempt: Int) async throws -> (Data, HTTPURLResponse) {
         var req = request
         req.setValue(requestId, forHTTPHeaderField: "X-Request-Id")
         if let diag = AppLog.diagSession { req.setValue(diag, forHTTPHeaderField: "X-Diag-Session") }
         let method = req.httpMethod ?? "GET"
-        AppLog.trace(.net, "net.request.started", "\(method) \(template)", [
+        AppLog.trace(.netRequestStarted, "\(method) \(template)", [
             "method": .string(method), "path": .string(template), "req_id": .string(requestId), "attempt": .int(attempt),
         ])
         let started = ContinuousClock.now
@@ -502,7 +509,9 @@ final class APIClient: Sendable {
         } catch {
             let ms = (ContinuousClock.now - started).wholeMilliseconds
             let kind = (error as? URLError).map(LogRedaction.urlErrorKind) ?? "network"
-            AppLog.log(kind == "cancelled" ? .debug : .warning, .net, "net.request.failed",
+            // Cancelled and offline are expected (a venue without signal): not uploaded as errors.
+            let failedLevel: LogLevel = kind == "cancelled" ? .debug : (kind == "offline" ? .notice : .warning)
+            AppLog.log(failedLevel, .netRequestFailed,
                        "\(method) \(template) failed (\(kind)) after \(ms) ms", [
                 "method": .string(method), "path": .string(template), "req_id": .string(requestId),
                 "ms": .int(ms), "error": .string(kind), "code": .int((error as NSError).code),
@@ -516,7 +525,7 @@ final class APIClient: Sendable {
         let ms = (ContinuousClock.now - started).wholeMilliseconds
         let status = http.statusCode
         let level: LogLevel = status >= 500 ? .warning : (status >= 400 ? .notice : .debug)
-        AppLog.log(level, .net, "net.request.finished", "\(method) \(template) \(status) in \(ms) ms", {
+        AppLog.log(level, .netRequestFinished, "\(method) \(template) \(status) in \(ms) ms", {
             var fields: LogFields = [
                 "method": .string(method), "path": .string(template), "status": .int(status), "ms": .int(ms),
                 "bytes": .int(data.count), "req_id": .string(requestId), "attempt": .int(attempt),

@@ -190,7 +190,7 @@ final class AssistantController {
     /// keyboard comes up.
     func openPage() {
         guard !pageOpen else { return }
-        AppLog.debug(.ui, "ui.screen", "Plan page", ["name": "plan"])
+        AppLog.debug(.uiScreen, "Plan page", ["name": "plan"])
         pageOpen = true
         if appState?.planner.hasPlan != true { focusInput() }
     }
@@ -235,7 +235,7 @@ final class AssistantController {
                 return
             case .cancel:
                 clearProposal()
-                AppLog.debug(.ui, "ui.action", "Plan proposal dismissed", ["name": "proposal_cancel"])
+                AppLog.debug(.uiAction, "Plan proposal dismissed", ["name": "proposal_cancel"])
                 return
             case .none:
                 clearProposal()
@@ -292,7 +292,7 @@ final class AssistantController {
             "ms": .int((ContinuousClock.now - started).wholeMilliseconds), "blocks": 0, "fallback": false,
         ]
         if let input { fields.merge(LogRedaction.textFields(input)) { _, new in new } }
-        AppLog.info(.assistant, "assistant.turn", "Assistant turn (plan proposal)", fields)
+        AppLog.info(.assistantTurn, "Assistant turn (plan proposal)", fields)
         if let input { remember(ctx.bundle.event.id, input, AssistantTurn(blocks: [.text(p.text)])) }
     }
 
@@ -327,7 +327,7 @@ final class AssistantController {
                 return
             } catch {
                 // Never silent: logged, and the router answers this turn.
-                AppLog.warning(.assistant, "assistant.error", "Assistant turn failed", [
+                AppLog.warning(.assistantError, "Assistant turn failed", [
                     "kind": "turn", "error": .string(String(describing: type(of: error))),
                     "domain": .string((error as NSError).domain), "code": .int((error as NSError).code),
                 ])
@@ -392,7 +392,7 @@ final class AssistantController {
         ]
         if modelTried { fields["tool_calls"] = .int(toolCalls) }
         if let input { fields.merge(LogRedaction.textFields(input)) { _, new in new } }
-        AppLog.info(.assistant, "assistant.turn", "Assistant turn (\(source == .model ? "model" : "rules"))", fields)
+        AppLog.info(.assistantTurn, "Assistant turn (\(source == .model ? "model" : "rules"))", fields)
         remember(ctx.bundle.event.id, input, AssistantTurn(blocks: validated, actions: turn.actions))
     }
 
@@ -422,7 +422,7 @@ final class AssistantController {
         if busy != .plan || appState?.planner.isPlanning != true { busy = nil }
         if blocks.isEmpty { return }
         for block in blocks {
-            AppLog.debug(.assistant, "assistant.block", "Block \(block.type)", ["type": .string(block.type), "ids": .int(AssistantFlow.refs(block).count)])
+            AppLog.debug(.assistantBlock, "Block \(block.type)", ["type": .string(block.type), "ids": .int(AssistantFlow.refs(block).count)])
         }
         answer = Turn(id: nextId, input: input, blocks: blocks, source: source, applied: applied)
         nextId += 1
@@ -517,7 +517,7 @@ final class AssistantController {
             }
         case .newPlan(let plan):
             let applied = appState.applyPlan(plan)
-            AppLog.info(.planner, "plan.edit", "New plan from an inline action", [
+            AppLog.info(.planEdit, "New plan from an inline action", [
                 "ops": "add", "source": "plan", "applied": true, "removed": .int(applied.removes.count),
                 "added": .int(applied.adds.count), "moved": 0,
             ])
@@ -525,7 +525,7 @@ final class AssistantController {
             showUndo(applied.isEmpty ? "Your schedule already has all of that." : "Updated your schedule: \(applied.pillText).")
         case .plan(let plan):
             appState.applyPlan(plan, source: .shared, records: false)
-            AppLog.notice(.ui, "share.opened", "Shared plan applied", [
+            AppLog.notice(.shareOpened, "Shared plan applied", [
                 "target": "plan", "items": .int(plan.itemIds.count), "known": .int(plan.itemIds.count),
                 "action": .string(index == 0 ? "use" : "merge"), "joined": false,
             ])
@@ -566,7 +566,7 @@ final class AssistantController {
     }
 
     private func inline(_ change: DockPlanChange, _ name: String, _ id: Int) {
-        AppLog.debug(.ui, "ui.action", "Inline plan action", ["name": .string(name), "id": .int(id)])
+        AppLog.debug(.uiAction, "Inline plan action", ["name": .string(name), "id": .int(id)])
         switch change {
         case .proposal(let p):
             answer = nil
@@ -753,7 +753,7 @@ final class AssistantController {
         case .chip: kind = "chip"
         case .sheet: kind = "sheet"
         }
-        AppLog.info(.assistant, "assistant.action", "Assistant action \(action.name.key): \(result)", [
+        AppLog.info(.assistantAction, "Assistant action \(action.name.key): \(result)", [
             "name": .string(action.name.key), "result": .string(result), "confirm": .string(kind),
         ])
     }
@@ -840,7 +840,7 @@ final class AssistantController {
             return applyEdit(PlanVersions.make(kind, plan, bundle, appState.likeSet, now: now), ops: ["constraint"], prefix: "\(kind.label): ")
         case .planUndo:
             let restored = appState.undoScheduleChange()
-            AppLog.info(.planner, "plan.undo", "Plan undo", ["depth": .int(appState.planner.history.snapshots.count), "ok": .bool(restored)])
+            AppLog.info(.planUndo, "Plan undo", ["depth": .int(appState.planner.history.snapshots.count), "ok": .bool(restored)])
             refreshLive()
             return !restored ? .failed("There's nothing to undo.") : .done(message: "Undid your last schedule change.", blocks: [.plan()])
         case .planMake:
@@ -901,7 +901,7 @@ final class AssistantController {
             guard let location = action.id("location", prefix: "l").flatMap({ appState.location(id: $0) }), location.coordinate != nil else {
                 return .failed("That place has no map position.")
             }
-            AppLog.debug(.ui, "ui.action", "Directions", ["name": "directions", "id": .int(location.id)])
+            AppLog.debug(.uiAction, "Directions", ["name": "directions", "id": .int(location.id)])
             WalkingDirections.open(to: location)
             return .done()
         default:
@@ -927,7 +927,7 @@ final class AssistantController {
         // One list: the edit's result becomes edits to My schedule; what the request removed
         // (excluded) leaves even when the person added it.
         appState.applyPlan(edit.after, explicit: edit.after.constraints.excluded)
-        AppLog.info(.planner, "plan.edit", "Plan edit applied", [
+        AppLog.info(.planEdit, "Plan edit applied", [
             "ops": .string(ops.joined(separator: ",")), "source": .string(planSource), "applied": true,
             "removed": .int(edit.diff.removed.count), "added": .int(edit.diff.added.count), "moved": .int(edit.diff.moved.count),
             "ms": .int((ContinuousClock.now - started).wholeMilliseconds),
@@ -974,7 +974,7 @@ final class AssistantController {
               let payload = PlanShare.decode(pending.payload) else { return }
         let known = payload.isReadable ? PlanShare.resolve(payload, bundle) : []
         let single = payload.ids.count == 1
-        AppLog.notice(.ui, "share.opened", "Shared link opened", [
+        AppLog.notice(.shareOpened, "Shared link opened", [
             "target": .string(single ? "item" : "plan"), "items": .int(payload.ids.count), "known": .int(known.count),
             "action": "viewed", "joined": true,
         ])
@@ -1029,7 +1029,7 @@ final class AssistantController {
     }
 
     func logShare(_ target: String, url: URL, items: Int) {
-        AppLog.info(.ui, "share.created", "Share link made", [
+        AppLog.info(.shareCreated, "Share link made", [
             "target": .string(target == "plan" || target == "schedule" ? "plan" : "item"), "items": .int(items),
             "payload_len": .int(url.lastPathComponent.count), "via": "share_sheet",
         ])
@@ -1055,7 +1055,7 @@ final class AssistantController {
         appState.setCheckedOff(itemId, done)
         var fields: LogFields = ["item_id": .int(itemId), "source": .string(source), "done": .bool(done)]
         if let minutesNear { fields["minutes_near"] = .int(minutesNear) }
-        AppLog.info(.live, "live.checkoff", done ? "Checked off" : "Check-off removed", fields)
+        AppLog.info(.liveCheckoff, done ? "Checked off" : "Check-off removed", fields)
     }
 
     /// A check toggle on a schedule row (Your Day, the assistant's plan block).
@@ -1103,7 +1103,7 @@ final class AssistantController {
                 "action": .string(late.chips.count > 1 ? "swap_offered" : "shown"),
             ]
             if let start = bundle.scheduleItem(late.itemId)?.startTime { fields["minutes_left"] = .int(Int(start.timeIntervalSince(now) / 60)) }
-            AppLog.notice(.live, "live.running_late", "Running late", fields)
+            AppLog.notice(.liveRunningLate, "Running late", fields)
         }
         if hints != live { live = hints }
     }

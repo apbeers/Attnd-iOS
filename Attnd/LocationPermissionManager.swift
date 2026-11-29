@@ -48,7 +48,7 @@ final class LocationPermissionManager: NSObject, ObservableObject, CLLocationMan
             continuation = cont
             let status = manager.authorizationStatus
             if status == .notDetermined {
-                AppLog.notice(.location, "location.permission", "Asking for location",
+                AppLog.notice(.locationPermission, "Asking for location",
                               locationPermissionFields(status, precise: manager.accuracyAuthorization == .fullAccuracy, asked: true))
             }
             if status == .notDetermined {
@@ -68,7 +68,7 @@ final class LocationPermissionManager: NSObject, ObservableObject, CLLocationMan
 
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         let status = manager.authorizationStatus
-        AppLog.notice(.location, "location.permission", "Location permission: \(status.logName)",
+        AppLog.notice(.locationPermission, "Location permission: \(status.logName)",
                       locationPermissionFields(status, precise: manager.accuracyAuthorization == .fullAccuracy, asked: false))
         Task { @MainActor in
             if status == .authorizedWhenInUse || status == .authorizedAlways {
@@ -88,7 +88,7 @@ final class LocationPermissionManager: NSObject, ObservableObject, CLLocationMan
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         let ns = error as NSError
-        AppLog.warning(.location, "location.error", "One-shot location failed", [
+        AppLog.warning(.locationError, "One-shot location failed", [
             "error": .string(ns.localizedDescription), "domain": .string(ns.domain), "code": .int(ns.code),
         ])
         Task { @MainActor in

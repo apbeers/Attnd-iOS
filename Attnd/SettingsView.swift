@@ -150,7 +150,7 @@ struct SettingsView: View {
             } header: {
                 Text("About & Support")
             } footer: {
-                Text("If you contact support, share the support code or the copied info. It identifies this device's app install, not you. A debug code identifies only one debug-logging session.")
+                Text("If you contact support, share the support code or the copied info. It identifies this device's app install, not you. A debug code identifies only one debug-logging session.\n\nAttnd is a service of \(SupportInfo.legalName). © \(Calendar.current.component(.year, from: .now).formatted(.number.grouping(.never))) \(SupportInfo.legalName).")
             }
 
             // MARK: - Leave Event

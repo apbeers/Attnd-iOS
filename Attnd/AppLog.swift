@@ -1,7 +1,7 @@
 // AppLog.swift
 // Attnd (app + App Clip)
 //
-// Structured logging, record format v2 (API-013 / API-032; the spec is attnd-web docs/logging.md,
+// Structured logging, record format v2 (API-013 / API-032; the spec is attnd-web docs/shared/logging.md,
 // the contract attnd-web diagnostics/log_catalogue.json). One facade for the whole app:
 //
 //     AppLog.debug(.netRequestFinished, "GET events/{id}/bundle/ 304 in 182 ms", ["status": 304, "ms": .int(ms)])

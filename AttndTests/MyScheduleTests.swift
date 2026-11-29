@@ -99,7 +99,7 @@ final class MyScheduleTests: XCTestCase {
         XCTAssertEqual(MySchedule.date(PlanClock(hour: 13, minute: 0), near: PlannerFixture.sun("12:00"), now: now, timeZone: zone), PlannerFixture.sun("13:00"))
     }
 
-    // MARK: One list (Attnd-Web docs/specs/one_list_spec.md)
+    // MARK: One list (Attnd-Web docs/shared/my-schedule.md)
 
     func testProposeAddsWithReasonsAndMyScheduleItemsAreMustIncludes() {
         var s = MySchedule()

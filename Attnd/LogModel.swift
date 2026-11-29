@@ -1,7 +1,7 @@
 // LogModel.swift
 // Attnd (app + App Clip)
 //
-// The pure half of logging (record format v2, API-032; attnd-web docs/logging.md): levels,
+// The pure half of logging (record format v2, API-032; attnd-web docs/shared/logging.md): levels,
 // categories, field values, the record, redaction, the request-id context, the monthly anonymous
 // id, the production error upload's breadcrumbs and hourly budget, and the upload body.
 // Foundation only, so the Linux harness (scripts/linux_harness.sh) compiles and tests it.

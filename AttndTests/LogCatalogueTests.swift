@@ -1,7 +1,7 @@
 // LogCatalogueTests.swift
 // AttndTests
 //
-// Logging v2 (API-032, attnd-web docs/logging.md): the generated catalogue against its JSON
+// Logging v2 (API-032, attnd-web docs/shared/logging.md): the generated catalogue against its JSON
 // (AttndTests/Resources/log_catalogue.json, copied by attnd-web scripts/logging/gen.py), the record
 // envelope, the production error upload's breadcrumbs and budget, the monthly anon_id, redaction
 // keys, and two lints over the app's sources: no silent `catch`, and every call site with literal

@@ -1,3 +1,10 @@
+---
+kind: reference
+summary: Manual test matrix for iPhone Duo (folded, unfolded, tabletop).
+read-when: testing a layout change on iPhone Duo by hand
+owns:
+---
+
 # iPhone Duo Manual Test Checklist
 
 **Without the hardware**: Xcode 27.1's Device Hub simulator can open, close and partly fold the Duo (UI only; `simctl` has no
@@ -21,7 +28,7 @@ Test each posture **upright and rotated 90° both ways**. Change posture **while
 | Open, wide | regular width | Map tab shows map + secondary pane side by side; Locations / Schedule show list + detail |
 | Partially folded (L shape) | per active region | Content and overlays stay off the hinge; no frozen layout mid-fold |
 
-**Two panes (`PanePair`, Nov 27, 2026)**: the Map, Flyer, Home and Ask Attnd now let `ArrangementView` place their two panes. Check on each: the primary (map, flyer, Home's first column, chat) leads / sits on top, the second pane sits beside it when wider than tall (Map: also below when taller), both meet on the fold with nothing on it, the primary alone on the closed Duo, and the primary keeps its state (camera and pin, flyer page, scroll position, chat) when the second pane comes and goes. On an iOS 26 iPhone the same screens show one pane in portrait and the same two in landscape on large phones.
+**Two panes (`PanePair`)**: the Map, Flyer, Home and Ask Attnd now let `ArrangementView` place their two panes. Check on each: the primary (map, flyer, Home's first column, chat) leads / sits on top, the second pane sits beside it when wider than tall (Map: also below when taller), both meet on the fold with nothing on it, the primary alone on the closed Duo, and the primary keeps its state (camera and pin, flyer page, scroll position, chat) when the second pane comes and goes. On an iOS 26 iPhone the same screens show one pane in portrait and the same two in landscape on large phones.
 | Tent | per facing screen | App fills the facing side; toolbar items readable |
 | Laptop | regular width | Bars may move vertical: every toolbar item shows its icon with an accessible title |
 
@@ -36,11 +43,11 @@ Test each posture **upright and rotated 90° both ways**. Change posture **while
 - [ ] **Updates**: pull to refresh; tapping a push opens this tab.
 - [ ] **Search button** (devices without Apple Intelligence, and screenshot mode): the floating glass magnifying glass sits bottom-trailing above the tab bar on every tab, clear of the fold and camera housings; it opens the search sheet with the field focused and the keyboard up; results push details, Back returns to the results.
 - [ ] **My plan button** (with Apple Intelligence): the floating glass `sparkles` button and its peek ("Next: … · 7:00 PM · …") sit bottom-trailing on every tab instead of the search button, clear of the fold and camera housings; it opens the plan page.
-- [ ] **My plan chat, folded / compact** (Nov 21, 2026 build): one chat (no separate plan page); typing shows nothing until Return; your message appears as a right bubble, then the working line ("Searching…", "Adding Taco Row…") turns into "✓ Added Taco Row" with the answer's components inline; follow-up chips sit above the composer; the composer stays on the keyboard and off the camera housing; history scrolls and survives closing and reopening the page.
+- [ ] **My plan chat, folded / compact** ( build): one chat (no separate plan page); typing shows nothing until Return; your message appears as a right bubble, then the working line ("Searching…", "Adding Taco Row…") turns into "✓ Added Taco Row" with the answer's components inline; follow-up chips sit above the composer; the composer stays on the keyboard and off the camera housing; history scrolls and survives closing and reopening the page.
 - [ ] **My plan chat, unfolded wide (landscape)**: chat column leading, the last shown component large trailing, split exactly on the fold; **unfolded portrait** (taller than wide): the chat alone (`.split.axes(.horizontal)`).
 - [ ] **Fold mid-chat**: fold and unfold while the working line runs, with text typed in the composer, and with a proposal card waiting: the transcript, the scroll position (bottom), the composer text, the proposal and the working line are all still there.
 - [ ] **Heart**: the outline heart on a place or item saves it at once (Undo toast above the tab bar, clear of the fold and cameras); the filled heart opens Set a Time… / Change Time… / Remind Me / Remove on both displays; fold / unfold with "When?" (Set a Time…) open: it re-presents on the new display (or closes cleanly) and a chosen time is saved once.
-- [ ] **Tab bar placement** (decided Nov 21, 2026: the system default, no `defaultTabBarPlacement` modifier): on the outer display and the inner display's side positions the tab bar goes vertical with the event's tabs (icon + title); compare once with `.defaultTabBarPlacement(.sidebar)` in Device Hub and note the result here.
+- [ ] **Tab bar placement** (decided: the system default, no `defaultTabBarPlacement` modifier): on the outer display and the inner display's side positions the tab bar goes vertical with the event's tabs (icon + title); compare once with `.defaultTabBarPlacement(.sidebar)` in Device Hub and note the result here.
 - [ ] **Place / item detail, unfolded (≥ 700 pt)**: two columns — header, walk map and directions (item: header, place, countdown) leading, the rest trailing; folded: one column; the hero image still extends under the bars.
 - [ ] **Tabletop** (partly folded, fold across the middle): Home shows header / urgent / countdown / map above the fold and the rest as a list below it; the chat keeps the composer below the fold; nothing sits on the fold.
 - [ ] **Home header**: plain text (event name, "Sat Nov 21 · Panther Island, Fort Worth"), no card, no code; the urgent card is one line + body and swipes away sideways with an Undo toast (still in Updates).
@@ -58,7 +65,7 @@ Test each posture **upright and rotated 90° both ways**. Change posture **while
 - [ ] **Onboarding (Tour)**: the cards page horizontally in every posture and rotation, Next / Done stays above the home indicator and off the fold, Skip (icon + title) closes them; permission prompts appear on the active display; reopen from Options → Tour.
 - [ ] **Live Activity**: with an item hearted, the activity starts while the app is open (Options → Lock Screen → Start Now otherwise). Check the Lock Screen on the **cover display (folded) and the inner display (unfolded)**, StandBy, and the Dynamic Island compact / minimal / expanded (long press) on both displays and in landscape (iOS 27 narrows the island: an icon instead of the countdown). Now and Next both show (Now "At the event" while My schedule has a gap, "Free until 3:00 · Next: X at Y", "Gates open 10:00 · First: X"), with "↗ 0.4 mi · 8 min walk" to Next (VoiceOver "Northeast, 0.4 miles") from a position ≤ 30 min old; countdown and progress tick; Skip / Map buttons work from the Lock Screen and the expanded island (no Add / heart button); tapping a region opens the item, the map (with the walking route) or Updates on the display in use; an urgent announcement shows first and its alert lights the screen.
 
-## Batch 7: fold continuity and the Duo screens
+##: fold continuity and the Duo screens
 
 - [ ] **Map, fold with a pin selected** (pane open, unfolded): fold → the same pin is selected with its card and route, the camera where it was, chips unchanged; unfold → the pane shows the same set highlighted. Instruments: one `MKMapView` init per Map tab.
 - [ ] **Linked panes** (`secondary_pane: schedule`): tap a set → the map flies to its stage (card + walking route), the row highlighted; tap another pin → the pane scrolls to that place's next set; heart on either side shows on the other at once.

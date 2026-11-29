@@ -1,7 +1,7 @@
 // PlanStore.swift
 // Attnd (app + App Clip)
 //
-// One list (owner, Nov 22, 2026; Attnd-Web docs/specs/one_list_spec.md): My schedule is the only
+// One list (owner, Nov 22, 2026; Attnd-Web docs/shared/my-schedule.md): My schedule is the only
 // stored list; the planner proposes edits to it.
 //
 //   - PlanStore: the planner's working state for the current event: the derived day view `plan`

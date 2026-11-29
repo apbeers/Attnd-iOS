@@ -15,7 +15,7 @@
 //     migration or a rejoin: those don't go through `add` / `remove`).
 //   - Migration (`migrate`, once per event): hearted items become item entries, hearted places
 //     saved places. The stored plan of an older build is absorbed once (`absorb(legacy:)`).
-//   - One list (owner, Nov 22, 2026; Attnd-Web docs/specs/one_list_spec.md): My schedule is the
+//   - One list (owner, Nov 22, 2026; Attnd-Web docs/shared/my-schedule.md): My schedule is the
 //     only stored list. Each entry knows who added it (`source`: you / planner / assistant /
 //     shared) and why (`reason`). The planner is a function: its plan is diffed against My
 //     schedule into a `ScheduleProposal` (adds and removes with reasons; it only removes its own
@@ -583,7 +583,7 @@ extension MySchedule: Codable {
     }
 }
 
-// MARK: - One list (owner, Nov 22, 2026; Attnd-Web docs/specs/one_list_spec.md)
+// MARK: - One list (owner, Nov 22, 2026; Attnd-Web docs/shared/my-schedule.md)
 
 /// Edits to My schedule the planner (or an edit, version, swap, sequence, shared plan) proposes:
 /// previewed, then applied as one entry on `ScheduleHistory`.

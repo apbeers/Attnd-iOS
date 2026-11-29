@@ -9,6 +9,7 @@ enum LogEvent: String, CaseIterable, Sendable {
     case assistantIndex = "assistant.index"
     case assistantModelDownload = "assistant.model.download"
     case assistantModelStatus = "assistant.model.status"
+    case assistantPromptTrimmed = "assistant.prompt_trimmed"
     case assistantRequest = "assistant.request"
     case assistantTurn = "assistant.turn"
     case authAttestFailed = "auth.attest.failed"
@@ -23,12 +24,15 @@ enum LogEvent: String, CaseIterable, Sendable {
     case backgroundWake = "background.wake"
     case errorAssertion = "error.assertion"
     case errorCaught = "error.caught"
+    case lifecycleAnr = "lifecycle.anr"
     case lifecycleBackground = "lifecycle.background"
+    case lifecycleCrash = "lifecycle.crash"
     case lifecycleDeepLink = "lifecycle.deep_link"
     case lifecycleEventJoined = "lifecycle.event.joined"
     case lifecycleEventLeft = "lifecycle.event.left"
     case lifecycleExitReason = "lifecycle.exit_reason"
     case lifecycleForeground = "lifecycle.foreground"
+    case lifecycleHang = "lifecycle.hang"
     case lifecycleLaunch = "lifecycle.launch"
     case lifecycleMemoryWarning = "lifecycle.memory_warning"
     case lifecycleServerSwitch = "lifecycle.server_switch"
@@ -135,6 +139,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .assistantIndex: return .assistant
         case .assistantModelDownload: return .assistant
         case .assistantModelStatus: return .assistant
+        case .assistantPromptTrimmed: return .assistant
         case .assistantRequest: return .assistant
         case .assistantTurn: return .assistant
         case .authAttestFailed: return .auth
@@ -149,12 +154,15 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .backgroundWake: return .background
         case .errorAssertion: return .ui
         case .errorCaught: return .ui
+        case .lifecycleAnr: return .lifecycle
         case .lifecycleBackground: return .lifecycle
+        case .lifecycleCrash: return .lifecycle
         case .lifecycleDeepLink: return .lifecycle
         case .lifecycleEventJoined: return .lifecycle
         case .lifecycleEventLeft: return .lifecycle
         case .lifecycleExitReason: return .lifecycle
         case .lifecycleForeground: return .lifecycle
+        case .lifecycleHang: return .lifecycle
         case .lifecycleLaunch: return .lifecycle
         case .lifecycleMemoryWarning: return .lifecycle
         case .lifecycleServerSwitch: return .lifecycle
@@ -262,6 +270,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .assistantIndex: return .debug
         case .assistantModelDownload: return .info
         case .assistantModelStatus: return .info
+        case .assistantPromptTrimmed: return .debug
         case .assistantRequest: return .info
         case .assistantTurn: return .info
         case .authAttestFailed: return .warning
@@ -276,12 +285,15 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .backgroundWake: return .info
         case .errorAssertion: return .fault
         case .errorCaught: return .error
+        case .lifecycleAnr: return .fault
         case .lifecycleBackground: return .info
+        case .lifecycleCrash: return .fault
         case .lifecycleDeepLink: return .info
         case .lifecycleEventJoined: return .notice
         case .lifecycleEventLeft: return .notice
         case .lifecycleExitReason: return .notice
         case .lifecycleForeground: return .info
+        case .lifecycleHang: return .fault
         case .lifecycleLaunch: return .info
         case .lifecycleMemoryWarning: return .warning
         case .lifecycleServerSwitch: return .notice
@@ -390,6 +402,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .assistantIndex: return ["ms", "entities"]
         case .assistantModelDownload: return ["state"]
         case .assistantModelStatus: return ["status"]
+        case .assistantPromptTrimmed: return ["dropped"]
         case .assistantRequest: return ["kind", "name", "ms", "ok"]
         case .assistantTurn: return ["path", "intent", "ms", "blocks"]
         case .authAttestFailed: return ["kind", "error"]
@@ -404,12 +417,15 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .backgroundWake: return ["reason"]
         case .errorAssertion: return ["where"]
         case .errorCaught: return ["domain", "code", "type"]
+        case .lifecycleAnr: return ["kind"]
         case .lifecycleBackground: return []
+        case .lifecycleCrash: return ["kind"]
         case .lifecycleDeepLink: return ["kind"]
         case .lifecycleEventJoined: return ["event_id"]
         case .lifecycleEventLeft: return ["event_id"]
         case .lifecycleExitReason: return ["reason"]
         case .lifecycleForeground: return []
+        case .lifecycleHang: return ["kind"]
         case .lifecycleLaunch: return ["kind", "ms"]
         case .lifecycleMemoryWarning: return []
         case .lifecycleServerSwitch: return []
@@ -517,6 +533,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .assistantIndex: return ["ms", "entities", "action"]
         case .assistantModelDownload: return ["state", "pct"]
         case .assistantModelStatus: return ["status", "reason"]
+        case .assistantPromptTrimmed: return ["dropped", "tokens", "budget"]
         case .assistantRequest: return ["kind", "name", "ms", "ok", "results", "query_len"]
         case .assistantTurn: return ["path", "intent", "ms", "blocks", "query_len", "fallback", "tool_calls"]
         case .authAttestFailed: return ["kind", "error", "domain", "code", "status", "retry_after_s"]
@@ -531,12 +548,15 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .backgroundWake: return ["reason"]
         case .errorAssertion: return ["where", "detail"]
         case .errorCaught: return ["domain", "code", "type", "where"]
+        case .lifecycleAnr: return ["kind", "report_id", "reason"]
         case .lifecycleBackground: return ["fg_s"]
+        case .lifecycleCrash: return ["kind", "report_id", "reason"]
         case .lifecycleDeepLink: return ["kind", "target"]
         case .lifecycleEventJoined: return ["event_id", "via"]
         case .lifecycleEventLeft: return ["event_id", "reason"]
         case .lifecycleExitReason: return ["reason", "status", "importance"]
         case .lifecycleForeground: return ["since_bg_s"]
+        case .lifecycleHang: return ["kind", "report_id", "reason"]
         case .lifecycleLaunch: return ["kind", "ms", "restored"]
         case .lifecycleMemoryWarning: return ["level"]
         case .lifecycleServerSwitch: return ["to"]

@@ -201,7 +201,7 @@ final class LogCatalogueTests: XCTestCase {
         XCTAssertTrue(LogRedaction.isSensitiveKey("query", allowText: false))
         XCTAssertTrue(LogRedaction.isSensitiveKey("text", allowText: false))
         XCTAssertFalse(LogRedaction.isSensitiveKey("query", allowText: true))
-        for key in ["query_len", "token_count", "tokens_in", "status", "req_id", "path"] {
+        for key in ["query_len", "token_count", "tokens_in", "status", "req_id", "path", "has_push_token", "has_live_activity_token"] {
             XCTAssertFalse(LogRedaction.isSensitiveKey(key, allowText: false), key)
         }
         let clean = LogRedaction.clean([
@@ -237,8 +237,6 @@ final class LogCatalogueTests: XCTestCase {
 
     /// Call sites whose fields can't satisfy the catalogue yet (reported to attnd-web).
     private static let requiredFieldsAllowlist: Set<String> = [
-        // EventAssistant: a trimmed prompt isn't an answer; the catalogue has no event for it yet.
-        "EventAssistant.swift:assistant.answer",
     ]
 
     func testCallSitesGiveRequiredFields() throws {

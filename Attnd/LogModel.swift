@@ -559,6 +559,8 @@ enum LogRedaction {
     /// unless typed text may be logged); lengths ("query_len") always may. As the server's
     /// `records._sensitive`, so both drop the same keys.
     static func isSensitiveKey(_ key: String, allowText: Bool) -> Bool {
+        // `has_*` keys are true/false flags (has_push_token), never the value itself (catalogue flag_prefixes).
+        if LogCatalogue.flagPrefixes.contains(where: { key.lowercased().hasPrefix($0) }) { return false }
         let parts = words(key)
         if parts.contains(where: { lengthWords.contains($0) }) { return false }
         let joined = parts.joined(separator: "_")

@@ -232,3 +232,8 @@ struct LogExport: Transferable {
         }
     }
 }
+
+extension LogRecord {
+    /// The record's time as a Date (the viewer's time column); nil when `ts` isn't ISO 8601.
+    var date: Date? { ISODate.parse(ts) }
+}

@@ -64,7 +64,7 @@ extension EventAssistant {
             budgeted = prompt()
         }
         if !budgeted.trimmed.isEmpty {
-            AppLog.debug(.assistantAnswer, "Prompt trimmed to fit", ["trimmed": .string(budgeted.trimmed.joined(separator: ",")), "tokens": .int(budgeted.tokens)])
+            AppLog.debug(.assistantPromptTrimmed, "Prompt trimmed to fit", ["dropped": .string(budgeted.trimmed.joined(separator: ",")), "tokens": .int(budgeted.tokens)])
         }
         await store.hub.begin(ctx)
         var text = ""

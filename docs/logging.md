@@ -1,6 +1,6 @@
 ---
 kind: reference
-summary: The iOS side of unified logging: facade, context, redaction, levels, uploads, signposts, MetricKit, perf counts.
+summary: The iOS side of unified logging: facade, context, redaction, levels, ring buffer, uploads, debug mode, the viewer, signposts, MetricKit, perf counts.
 read-when: logging, adding a log event, or changing uploads, signposts or MetricKit
 owns:
   - "Attnd/AppLog.swift"
@@ -17,21 +17,162 @@ shared:
 ---
 # Logging in the iOS app
 
-## Logging & diagnostics (API-013, API-014)
+The rules: [`../Attnd-Web/docs/shared/logging.md`](../../Attnd-Web/docs/shared/logging.md) (record format v2,
+API-013 / API-014 / API-032); the contract is attnd-web `diagnostics/log_catalogue.json`. This doc says how iOS
+implements them and where it differs.
 
-Record format **v2** (API-032). The spec is attnd-web **`docs/shared/logging.md`**, the contract attnd-web `diagnostics/log_catalogue.json` (every event, its category, default level and fields); `Attnd/LogCatalogue.generated.swift` (`enum LogEvent`) and `AttndTests/Resources/log_catalogue.json` are **generated** (never edit: add the event to the catalogue in attnd-web, then `python3 scripts/logging/gen.py --ios../Attnd-iOS` there, and add it to both targets if it is a new file). Tests: `AttndTests/LoggingTests.swift` (redaction, record keys, gzip/CRC-32, debug codes, perf buckets, upload body, `Retry-After`, ring buffer) and `LogCatalogueTests.swift` (pure, also in the Linux harness: the generated enum against the JSON, the v2 envelope, breadcrumbs, the hourly budget, `anon_id`, sensitive keys, and two lints over `Attnd/*.swift`: no silent `catch` (log or rethrow, or a named error like `catch is CancellationError`; a short allowlist with reasons) and call sites with literal fields give their event's required fields).
-- **Facade** `AppLog.error(.netRequestFailed, "msg", ["status": 500])` (+ trace/debug/info/notice/warning/fault, and `AppLog.log(.event, …)` at the event's catalogue level): the category comes from the event; message and fields are autoclosures, built only when the level is captured (`LogCore.isEnabled`, one `NSLock`), encoded and written on one serial utility queue; records on disk also go to `os.Logger` (subsystem `com.arcu.Attnd`, category = `cat`; text public only in Debug/Dev builds). `AppLog.caught(error, .cat, "where")` logs `error.caught` in that category at **error** level (with the record's `error` object); pass `level: .warning` (or lower) only for an expected, handled failure. Pure parts (levels, `LogRecord`, redaction, `LogContext`, `AnonymousID`, `ErrorReportBuffer`, `ErrorUploadBudget`, `LogUploadHeader`) are in `LogModel.swift` (Foundation only).
-- **Context**: process facts (`LogEnvironment`: `source` ios, `env` prod = Release on attnd.app else dev, app/build/os/model, `session_id` = 16 random hex per launch) and context (`event_id`, `screen` (from `ui.screen`, back to the tab when a sheet closes; `AppLog.setScreen`), `state`, `net`, `req_id` = `LogContext.requestId`, a TaskLocal set by `APIClient.perform`, `anon_id`, `diag`). **`anon_id`** = 16 random hex made on the first launch of each calendar month (UTC, `log.anon.id` / `log.anon.month`), never derived from the device id, never in support info or usage counts.
-- **Redaction** (`LogRedaction`): never search/Ask/plan text in production (`textFields` → `query_len`; Debug/Dev builds add `query`), never tokens, keys, push / Live Activity tokens, JWTs, emails, the device id or support code (`scrub` runs on every message and string field: URL queries, bearer tokens, JWTs, emails, UUIDs, long hex, `key=value` secrets); URLs as path templates (`events/{id}/bundle/`); coordinates rounded to 0.01°. The debug code is never in support info or `devices/`.
-- **Levels** (`LogPolicy`): Debug and Dev builds `debug` (disk); production (Release) keeps **errors only** (`error`, `fault`) on disk and the last 50 records at `debug`+ in memory as breadcrumbs (`ErrorReportBuffer`). `net.request.failed` is `notice` when offline and `debug` when cancelled (expected at a venue).
-- **Ring buffer** (`LogStore`): `Application Support/attnd-logs/current.jsonl` + `previous.jsonl` (1 MB each, rotated, excluded from backup); `seq` continues across launches (read from the file's tail).
-- **Uploads** (`LogUploader`, v2 body `{v, source, env, reason, anon_id, session_id, app, build, os, model, session?, entries}`): **Debug builds run from Xcode never upload** (`LogPolicy.isDevBuild` is the `DEV` condition only); Dev builds (TestFlight) always (`reason: "dev"`, one code per install in `log.devCode`); production in debug mode (`reason: "debug_mode"`) and, otherwise, **errors** (`reason: "error"`, spec §4): every record at `warning`+ (not the `logging` category, nothing logged inside an upload: `LogContext.isUploading`) is sent with up to 50 records before it marked `crumb: true`, no debug code; debounced 2 s (a burst is one upload), ≤ 20 an hour (`log.errorUploads`), a failure is dropped; never in screenshot mode. `POST /api/v2/diagnostics/logs/`, gzip, ≤ 500 entries / 256 KB of JSON per request (a 413 halves the batch), every ~10 s (debug mode) / ~30 s or 200 records (Dev), and when the scene goes to the background; a `429`'s `Retry-After` is honoured (an older server's 404 waits an hour); session failures back off and keep the lines; older v1 lines on disk are upgraded to v2 before they go. The cursor (last uploaded `seq`) is `log.upload.cursor`. Uploads aren't logged as requests (only `logging.upload` / `logging.breadcrumbs`).
-- **Request headers** (`APIClient.perform`): every call (retries too) a new `X-Request-Id` (32 hex), logged as `req_id` in `net.request.started/finished/failed`; `X-Diag-Session: D-XXXXX` while a session uploads. Failures and HTTP ≥ 400 (except the first 401) count `perf_api_error`.
-- **Debug mode** (Options → About & Support → "Turn On Debug Logging for 10 Minutes", production, never remote): a new `D-XXXXX` (Crockford base32, `DebugCode`), Copy, countdown, Turn Off; level `debug` + upload for 10 min, from the moment it is turned on (nothing from before: no pre-roll); code/expiry/start in `log.debugMode.*`, so it survives restarts and turns itself off (`logging.debug_mode`). Viewer: "Logs" in Debug/Dev builds, "Recent Logs" in production (the errors on disk, plus whatever a debug session captured); not in screenshot mode.
-- **Signposts** (`AppSignpost`, Instruments category `perf` **and** Points of Interest (`OSSignposter(…, category: .pointsOfInterest)`, so Time Profiler shows them by default), also `perf.signpost`): `launch`, `bundle_fetch` (request → decoded), `bundle_apply` (the main-actor assignment of a new bundle), `bundle_save` (the offline copy, in `EventStore`), `search_index` (built off the main actor), `planner` (the Planner run), `map_first_render` (Map tab appears → first `onMapCameraChange(.onEnd)`).
-- **Network tidy-ups** (owner's trace): `app-status/` once per launch, then at most hourly on foreground; `POST devices/` only when the push token, opt-in, joined event or Live Activity token changed since the last accepted registration (or the last one failed); foreground / poll bundle refreshes skip within 15 s of a successful fetch (pushes and pull to refresh always go).
-- **Profiling fixes** (owner's Instruments runs): Keychain reads cached per run (`KeychainHelper`), `DCAppAttestService.isSupported` read once, one `ActivityAuthorizationInfo`, per-event personal state (`pref.event.<id>`) written ~0.6 s after the last change instead of on every heart (`savePersonalState` → `flushPersonalState`, flushed before another event loads, on background and before the clip's handover export), one `MKMapView` per Map tab across fold / unfold.
-- **Main thread**: the download and JSON decode run in `APIClient` (nonisolated async, off the main actor), the offline copy and images in actors (`EventStore`, `ImageStore`), the search index in a `@concurrent` function whose result is assigned in one go when it still matches the content; `apply` assigns the rest in one main-actor turn (one render). Debug / Dev builds run `MainThreadWatchdog` (AppLog.swift): a background thread pings the main queue every 50 ms and logs `perf.hang` (`ms`, the running `signpost`) for any stall over 100 ms. Live Activity planning (follow day, decision, contents) runs off the main actor on a copy of its inputs (`LiveFollowInputs.compute`, `@concurrent`; the controller only talks to ActivityKit). Still on the main actor: the planner, layout resolution (small for today's events). **Hitch audit (code reading after the owner's iPhone 15 Pro Max trace of a)**: the map's walking-line pulse re-evaluated the whole map 20×/s for as long as a pin was selected (now ~15 fps for three passes, then still); `ThinkingRing` is a repeating animation instead of a per-frame TimelineView; `LocationGlance.make` reads only that place's items (rows called it per place over the whole schedule); `ReservedRegionAvoiding` and the tab banners read the reserved regions in a background probe that re-runs only on geometry changes (`ReservedRegionProbe`, an always-equal `EquatableView`), not on every update of the content (the banner's GeometryReader wrapped every tab).
-- **Perf counts (API-014)** through `PerfMetrics` → `UsageReporter` (the joined event's batch, or the next one; ≤ 50 waiting): `perf_bundle_fetch` / `perf_bundle_304`, `perf_api_error`, `perf_push_refresh_delay` (`content_updated` → applied), `perf_live_start_fail` (disabled/limit/error), `perf_planner_ms`, `perf_map_first_render`; `perf_launch_cold` / `perf_launch_warm` measured by `LaunchTiming` (process start → first frame / background → active) in the app and the App Clip alike (MetricKit's daily launch histograms are no longer used). Labels exactly as the server's (`PerfBucket`, e.g. `<0.5s`, `>=4s`).
-- **MetricKit** (`MetricKitReporter`, app and App Clip, not in screenshot mode; whether MetricKit delivers diagnostics to an App Clip is unverified): crash, hang, CPU, disk-write and launch diagnostics → `POST diagnostics/reports/` (`kind`, `occurred_at`, per-report build/os/model, `summary`, `reason`, `exception`, `payload` = `jsonRepresentation()`, `diag` while a session uploads; no identifier), stored in `attnd-logs/reports/` until sent (≤ 20, ≤ 7 days). Daily metric payloads are never uploaded. Symbolication: the admin panel dispatches `symbolicate.yml` with the build's `dsyms-<build>` artifact.
-- **App Privacy** (App Store Connect): Diagnostics → Crash data, Performance data, Other diagnostic data: not linked to identity, not used for tracking.
+## Catalogue and tests
+
+- `Attnd/LogCatalogue.generated.swift` (`enum LogEvent`: `category`, `defaultLevel`, `requiredFields`,
+  `allowedFields`; `enum LogCatalogue`: `recordVersion`, `breadcrumbs`, `sensitiveKeys`, `textKeys`, `flagPrefixes`)
+  and `AttndTests/Resources/log_catalogue.json` are generated by attnd-web `python3 scripts/logging/gen.py --ios
+  ../Attnd-iOS`. Never edit them; a new event goes into the catalogue first (a new generated file would go into both
+  targets).
+- `AttndTests/LoggingTests.swift`: redaction, record keys, gzip / CRC-32, debug codes, perf buckets, the upload body,
+  `Retry-After`, the ring buffer.
+- `AttndTests/LogCatalogueTests.swift` (pure, also in the Linux harness): the generated enum against the JSON, the v2
+  envelope, breadcrumbs, the hourly budget, `anon_id`, sensitive keys, and two lints over `Attnd/*.swift`: no silent
+  `catch` (log or rethrow, or a named error like `catch is CancellationError`; a short allowlist with reasons) and
+  call sites with literal fields give their event's required fields.
+
+## Facade and context
+
+- **Facade** (`AppLog.swift`): `AppLog.error(.netRequestFailed, "msg", ["status": 500])` (+ trace / debug / info /
+  notice / warning / fault, and `AppLog.log(.event, …)` at the event's catalogue level). Message and fields are
+  autoclosures, built only when the level is captured (`LogCore.isEnabled`, one `NSLock`); records are encoded and
+  written on one serial utility queue. Records kept on disk also go to `os.Logger` (subsystem `com.arcu.Attnd`,
+  category = `cat`; the text is public only in Debug / Dev builds, private in production).
+- `AppLog.caught(error, .cat, "where")` logs `error.caught` in that category at error level with the record's `error`
+  object; `level: .warning` (or lower) only for an expected, handled failure.
+- Pure parts (Foundation only) are in `LogModel.swift`: `LogLevel`, `LogRecord`, `LogPolicy`, `LogContext`,
+  `AnonymousID`, `ErrorReportBuffer`, `ErrorUploadBudget`, `LogUploadHeader`, `LogRedaction`.
+- **Process facts** (`LogEnvironment`): `source` ios, `env` (`LogPolicy.env`: prod = Release on attnd.app, else dev),
+  app / build / os / model, `session_id` = 16 random hex per launch (`LogContext.randomHex16`).
+- **Context**: `event_id`, `screen` (from `ui.screen`; back to the tab when a sheet closes; `AppLog.setScreen`),
+  `state`, `net` (an `NWPathMonitor`; a change logs `net.reachability`), `req_id` = `LogContext.requestId` (a
+  `@TaskLocal` set by `APIClient.perform`), `anon_id`, `diag`.
+- **`anon_id`** (`AnonymousID`): 16 random hex resolved at launch and again when the month (UTC) ends; stored as
+  `log.anon.id` / `log.anon.month` in UserDefaults.
+
+## Redaction (`LogRedaction`)
+
+`textFields(_:key:)` gives `query_len` (Debug / Dev builds add `query`: `LogPolicy.logsUserText`); `scrub` runs on
+every message (≤ 2,000 characters) and string field: URL queries, bearer tokens, JWTs, emails, UUIDs, long hex,
+`key=value` secrets; `clean` drops sensitive keys (`isSensitiveKey`, word-wise, length words kept), keeps `has_*` only
+as booleans, turns URL keys into path templates (`pathTemplate`: `events/{id}/bundle/`) and rounds coordinates to
+0.01° (`coordinate`).
+
+## Levels and the ring buffer (`LogPolicy`, `LogStore`)
+
+- `LogPolicy.isDevBuild` is the `DEV` compilation condition (the Dev configuration, develop → TestFlight);
+  `isDeveloperBuild` is `DEBUG || DEV`. `captureLevel`: `debug` for developer builds, `error` in production;
+  `breadcrumbLevel` `debug`, `errorUploadLevel` `warning`, `debugModeDuration` 10 minutes.
+- `net.request.failed` is logged at `notice` when offline and `debug` when cancelled (expected at a venue).
+- **Ring buffer** (`LogStore`, Diagnostics.swift): `Application Support/attnd-logs/current.jsonl` +
+  `previous.jsonl`, 1 MB each (`maxFileBytes`), rotated, excluded from backup; `seq` read from the file's tail at
+  launch. At most 20,000 lines wait for upload (`maxPending`; older ones are dropped and counted).
+
+## Uploads (`LogUploader`, Diagnostics.swift; the body is `LogUploadHeader`)
+
+- **Debug builds run from Xcode never upload.** Dev builds always (`reason: "dev"`, one code per install in
+  `log.devCode`); production in debug mode (`reason: "debug_mode"`) and otherwise errors (`reason: "error"`). Never in
+  screenshot mode.
+- **Session uploads** (dev, debug mode): the first batch ~5 s after launch, then every ~30 s (dev; earlier after
+  200 records) or ~10 s (debug mode), and when the scene goes to the background; up to 6 batches a round, each
+  ≤ 500 entries and ≤ 256 KB of JSON before gzip. The cursor (last uploaded `seq`) is `log.upload.cursor`. A `413`
+  halves the batch; another rejection drops the batch (`logging.upload.failed`); a `429` / `503` waits for its
+  `Retry-After` (default 60 s); an older server's 404 / 405 / 410 waits an hour; a network failure backs off
+  60 s, doubling to 10 minutes, and keeps the lines. Debug mode ending sends the rest under its code.
+- **Error uploads** (`ErrorReportBuffer`, `uploadErrors`): a trigger record takes the crumbs since the last one
+  (`crumb: true`); records within 2 s (`LogCore.errorUploadDelay`) join the same upload (≤ 300 lines pending). The
+  hourly budget (`ErrorUploadBudget`, a sliding hour of send times) is stored in `log.errorUploads`; when it is spent
+  the upload is skipped (`logging.dropped`, `reason: "rate"`). A `429` sets a not-before time; a failed or rejected
+  upload is dropped (the error stays on disk in Recent Logs). An accepted one logs `logging.breadcrumbs`.
+- Nothing logged inside an upload starts an error upload (`LogContext.isUploading`); uploads aren't logged as
+  requests (only `logging.upload` / `logging.breadcrumbs`). v1 lines on disk are upgraded (`LogRecord.upgraded`).
+- `POST /api/v2/diagnostics/logs/` goes through `APIClient.postDiagnostics` (gzip by `Gzip`: raw DEFLATE with a
+  gzip header and CRC-32; a 401 re-attests once).
+
+## Request headers (`APIClient.perform`)
+
+Every call (retries too) gets a new `X-Request-Id` (`newRequestId`: a UUID's 32 lower-case hex), logged as `req_id`
+in `net.request.started` / `finished` / `failed`; `X-Diag-Session: D-XXXXX` while a session uploads. Failures and
+HTTP ≥ 400 (except the first 401) count `perf_api_error`.
+
+## Debug mode and the viewer (`LogViewer.swift`)
+
+- Options → About & Support → "Turn On Debug Logging for 10 Minutes" (production only): a consent line, then a new
+  code (`DebugCode`), Copy, countdown, Turn Off. `LogCore.startDebugMode` stores `log.debugMode.code` /
+  `log.debugMode.until` / `log.debugMode.since`; `start()` resumes it after a restart (`reason: "restart"`) or clears
+  it once expired.
+- Dev builds show the install's debug code (always uploading) and "Logs"; production shows "Recent Logs" (the errors
+  on disk, plus whatever a debug session captured). Filters by level, category, text and errors only; Share
+  (`ShareLink` of a `LogExport`) writes the shown lines to a temporary `attnd-logs-<time>.jsonl`. Not in screenshot
+  mode.
+
+## Signposts and hangs
+
+- `AppSignpost` (AppLog.swift) writes each interval to an `OSSignposter` in category `perf` **and** Points of
+  Interest (`OSSignposter(…, category: .pointsOfInterest)`, so Time Profiler shows them by default), and logs
+  `perf.signpost`: `launch`, `bundle_fetch` (request → decoded), `bundle_apply` (the main-actor assignment of a new
+  bundle), `bundle_save` (the offline copy, in `EventStore`), `search_index` (built off the main actor), `planner`
+  (the Planner run), `map_first_render` (Map tab appears → first `onMapCameraChange(.onEnd)`).
+- Debug / Dev builds run `MainThreadWatchdog` (AppLog.swift): a background thread pings the main queue every 50 ms
+  and logs `perf.hang` with the running signpost for a stall over 100 ms.
+
+## Crash and hang reports (`MetricKitReporter`)
+
+App and App Clip, not in screenshot mode (whether MetricKit delivers diagnostics to an App Clip is unverified):
+crash, hang, CPU, disk-write and launch diagnostics → `POST diagnostics/reports/` (`kind`, `occurred_at`, per-report
+build / os / model, `summary`, `reason`, `exception`, `payload` = `jsonRepresentation()`, `diag` while a session
+uploads; no identifier), each also logged as `lifecycle.exit_reason`. Stored in `attnd-logs/reports/` until sent
+(≤ 20, ≤ 7 days). Daily metric payloads are never uploaded. Symbolication: the admin panel dispatches
+`symbolicate.yml` with the build's `dsyms-<build>` artifact.
+
+## Perf counts (API-014)
+
+`PerfMetrics` → `UsageReporter` (the joined event's batch, or the next one; ≤ 50 waiting), labels from `PerfBucket`
+(Diagnostics.swift). `perf_launch_cold` / `perf_launch_warm` are measured by `LaunchTiming` (process start → first
+frame / background → active) in the app and the App Clip alike; MetricKit's daily launch histograms are not used.
+`perf_push_refresh_delay` runs from the `content_updated` push to the applied bundle (it includes the 0–10 s random
+delay); `perf_live_start_fail` details are `disabled` / `limit` / `error`; `perf_map_first_render` ends at the first
+camera settle with the pins.
+
+## Performance notes
+
+- **Network**: `app-status/` once per launch, then at most hourly on foreground; `POST devices/` only when the push
+  token, opt-in, joined event or Live Activity token changed since the last accepted registration (or the last one
+  failed); foreground / poll bundle refreshes skip within 15 s of a successful fetch (pushes and pull to refresh
+  always go).
+- **Cached work**: Keychain reads cached per run (`KeychainHelper`), `DCAppAttestService.isSupported` read once, one
+  `ActivityAuthorizationInfo`, per-event personal state (`pref.event.<id>`) written ~0.6 s after the last change
+  instead of on every heart (`savePersonalState` → `flushPersonalState`, flushed before another event loads, on
+  background and before the clip's handover export), one `MKMapView` per Map tab across fold / unfold.
+- **Main thread**: the download and JSON decode run in `APIClient` (nonisolated async), the offline copy and images
+  in actors (`EventStore`, `ImageStore`), the search index in a `@concurrent` function whose result is assigned in one
+  go when it still matches the content; `apply` assigns the rest in one main-actor turn (one render). Live Activity
+  planning (follow day, decision, contents) runs off the main actor on a copy of its inputs
+  (`LiveFollowInputs.compute`, `@concurrent`; the controller only talks to ActivityKit). Still on the main actor: the
+  planner, layout resolution (small for today's events).
+- **Hitches avoided**: the map's walking-line pulse runs at ~15 fps for three passes, then stays still (it no longer
+  re-evaluates the whole map while a pin is selected); `ThinkingRing` is a repeating animation, not a per-frame
+  TimelineView; `LocationGlance.make` reads only that place's items; `ReservedRegionAvoiding` and the tab banners
+  read the reserved regions in a background probe that re-runs only on geometry changes (`ReservedRegionProbe`, an
+  always-equal `EquatableView`).
+
+## App Privacy
+
+App Store Connect → Diagnostics: Crash data, Performance data, Other diagnostic data: not linked to identity, not
+used for tracking.
+
+## Differences from the shared rules
+
+- **Error uploads can exceed the server's 51 entries.** Several triggers within the 2 s debounce go out as one upload
+  of up to 300 lines; the server answers `413` to more than 51, and iOS drops that upload. Only a single error with
+  its crumbs is sure to arrive.
+- **A failed error upload is not retried** (Android keeps it): the budget keeps a crash loop small and the error stays
+  in Recent Logs.
+- **Signposts**: iOS also has `bundle_apply`, `bundle_save` and `search_index`, which only make sense with its
+  actor split.
+- **Crash reports** come from MetricKit when the system delivers them (kinds `crash`, `hang`, `cpu`, `disk_write`,
+  `launch`; one report per request); no `anr`, `low_memory` or `exit` kinds.

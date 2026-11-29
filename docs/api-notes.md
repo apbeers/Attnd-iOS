@@ -1,13 +1,17 @@
 ---
 kind: reference
-summary: How the app reads the bundle: lenient decoding, coordinates, time zones, badges, place photos, Apple Music, website, layouts, preview phones, context, tags, urgent, theme, live updates, offline copy, image cache.
-read-when: decoding a new bundle field or changing how the app reacts to one
+summary: How the app reads the bundle: lenient decoding, coordinates, time zones, place photos, Apple Music, website, preview phones, context, tags, urgent, live updates, offline copy, image cache; how iOS draws server-driven screens, tabs, the theme and status pills.
+read-when: decoding a new bundle field or changing how the app reacts to one, or changing layouts, Home, tabs, the theme or status pills
 owns:
   - "Attnd/Models.swift"
   - "Attnd/APIClient.swift"
   - "Attnd/ThemeColors.swift"
+  - "Attnd/ScreenLayout.swift"
+  - "Attnd/ScreenLayoutViews.swift"
+  - "Attnd/TabLayout.swift"
 shared:
   - system/overview.md
+  - shared/screens.md
 ---
 # API v2 in the iOS app
 
@@ -19,20 +23,81 @@ shared:
 - Coordinates may be `null`; `0,0` is treated as unknown. Never drop a pin without a valid coordinate.
 - Schedule items may have no location — shown under "General".
 - All times are displayed in the **event's** `timezone` (`EventTimeFormat`), never the device's.
-- `status == "archived"` → a small floating capsule badge ("Event ended"; **no Demo badge**, the free limit of unpaid events is the server's, API-025; iOS diverges from `API_V2.md`'s Demo Event banner, and the launch screen has no demo label either) at the top of each tab's content (`eventStatusBanners` in `ContentView.swift`), never over content or chips: on the list tabs (Places, Schedule, Updates, Flyer) a top safe-area inset of `EventStatusBadgeKind.reservedTopHeight` (the list starts below it and scrolls under it); over the map a floating overlay (`reservesSpace: false`); touches pass through; kept clear of reserved regions. While the last refresh failed, a second capsule says "Offline · Updated 3:41 PM · everything still works" (or "Can't update · …"; `LastUpdatedText`, last successful refresh in the **device's** time zone). Map chips move down by `EventStatusBadgeKind.reservedTopHeight(_)` (one `reservedHeight` per badge). A preview phone (API-026) gets a green **Instant updates on** capsule. Every capsule and banner (status pills, the in-app update banner, the update and urgent banners) **follows the finger** (`SwipeUpToDismiss`, rule `SwipeDismissRule`: up 1:1, down rubber-bands ≤ 24 pt; released past 30 % of its height or flicked up it slides off the top, else springs back; Reduce Motion: shorter slide, no spring) and goes away for the session (`AppState.dismissedStatusBadges`; a new refresh problem shows again); Options → **Status** keeps the same information. Organizer updates that arrive while the app is open show as the app's own top banner (`InAppBannerOverlay`, ~6 s, 10 s urgent; tap → Updates at it; the system banner is suppressed, Notification Center keeps it).
 - Live Google photos (API-031): a place's `image_url` may be `https://<host>/img/places/<id>/` (`MediaCache.isLivePlacePhoto`) with `image_credit` "Photo: Google Maps" and `image_attribution_url` (`Location.imageCredit` / `imageAttributionUrl`, https only). Such photos are never prefetched or written to `attnd-images/` (Google's terms): `ImageStore.data(for:)` loads them through an HTTP-caching session (the server's `max-age`), plus the in-memory cache. The place detail's hero shows the credit small over its bottom-trailing corner (`PhotoCreditLine`): `image_credit`, replaced by the attribution JSON's `credit` with the authors' names linked (`PhotoAttribution`, lenient) once it loads.
 - Apple Music (API-030): `performers[].apple_music_url` → `Performer.appleMusicURL` only as an `https` link to `music.apple.com` (or a subdomain; anything else ignored). Performer rows on the item detail, the `performers` component (Home and chat answers) show **Listen on Apple Music** (`ListenOnAppleMusicButton`, a `Link`: the Music app via the universal link, else Safari); no MusicKit, no account, no Spotify.
 - Event website (API-016): `event.website_url` → `Event.websiteUrl` only when it is an absolute `https` URL with a host (`httpsURL`; missing, null, blank, `http` or relative → nil). When set, `EventWebsiteLink` (a `Link`, so `openURL` → Safari, never an in-app web view; nothing from the app goes to it) shows **Website** under the event header in Options and in `EventInfoView` (search's event result); not in any tab bar, not in screenshots.
-- Server-driven screens (API-024; attnd-web `API_V2.md` → Layout): every `bundle/` request sends `X-Attnd-Sections: 1` (`SectionCatalogue.version`); the bundle's `layout` lists per screen the sections in order (`ScreenLayout.swift`). Item and place details, the event's info, Options' event rows and the map overlay (Now playing strip / pin card on or off) draw them; anything unknown is skipped, a missing or invalid screen uses the built-in layout (today's screen), screenshot mode always uses the built-in layouts. A section shows only when its subject has the data. `display.tabs` may list `home` (only sent to apps with the header): `HomeTab`, never in screenshot mode (`TabLayout.resolve(_, screenshotMode:)`), `tab_view` `home`. A new section type = a new `SectionCatalogue.version` (and the server's `since`).
-- Catalogue 2 (API-027, `X-Attnd-Sections: 2`): the screens `schedule_tab`, `places_tab`, `updates_tab`, `onboarding` have **no built-in layout** (nothing sent = today's tab): `TabListLayout` (Schedule: `my_schedule` on / off, `featured` ids first, the list style from `timeline` / `by_day` / `by_place` / `happening_now` / `up_next`; Places: `featured`, `by_category` → grouped, `all_places` / `nearby` → cards with `image`, else list), `UpdatesLayout.groups` (urgent, pinned ids, latest 24 h, earlier, FAQ / getting there; every update once, leftovers last), `OnboardingLayout` (cards in order; `welcome` with `title` / `text` / https `image`, skipped when empty; `lock_screen`; `plan` only with the model). Sections carry `ids` (≤ 20), `text` (≤ 300), `image`. `update_banner` on Home replaces the fixed banner there; `status` draws nothing (the fixed badges stay). `bundle.live_activity` (`LiveActivitySettings`, lenient): `follows` my_schedule (default) / everything (every item, no likes or plan) / location (`location_id`'s items, unknown place = default) through `LiveActivityPlanner.inputs`; `buttons` → the activity's Skip / Map (`add` accepted, not drawn); `stale_text` (≤ 60) replaces "Open Attnd to update".
+- `bundle.live_activity` (API-027, `LiveActivitySettings` in `ScreenLayout.swift`, lenient): `follows` my_schedule (default) / everything (every item, no likes or plan) / location (`location_id`'s items, unknown place = default) through `LiveActivityPlanner.inputs`; `buttons` → the activity's Skip / Map (`add` accepted, not drawn); `stale_text` (≤ 60) replaces "Open Attnd to update".
 - Preview phones (API-026): a join link or the console's QR with `?preview=<token>` (kept by `DeepLink.httpsURL(fromAppScheme:)`, read by `DeepLink.previewToken`) sends `preview_token` once with `join/` (never shown or logged); `preview: true` in the answer makes this the event's preview phone (`pref.previewEventId`, until leaving, switching or `preview: false`). Then, only while the scene is active, `GET events/<id>/changes/?since=<content_version>` long-polls (`PreviewPoll`: changed / newer → refetch at once, else wait `retry_after`, errors 15 s). Screenshot mode never.
 - Rich context (API-018; attnd-web `API_V2.md` → Context): `event.context` (only in `bundle/`; lookup / nearby events have no key), `locations[].context` and `schedule[].context` (null or an object): about, FAQ, amenities (`kind` restrooms|water|atm|first_aid|charging|lockers|info|accessible_entrance|food|merch|parking|shuttle|other, `location_id`), menus, hours, performers (bio, lower-case genres), price, age limit, accessibility, policies, getting there, weather plan, links (https only). Decoded leniently into `EventContext` / `LocationContext` / `ScheduleItemContext` (`Models.swift`: missing parts default, list entries without their required part dropped, empty objects → nil). Used by the on-device assistant (tools, retrieval, item lines), search (performer names and genres weigh like tags, bios like descriptions, in `EventSearch` and `AssistantSearch`) and the detail screens (`ContextViews.swift`). Offline automatically (the saved bundle is the raw JSON).
 - Tags (API-010): `Location.tags` and `ScheduleItem.tags` arrive lower case (`"live music"`); filter and search on them as sent, show them through `TagText` ("Live music · Free"). Location tags are searched like item tags (weight 2).
 - `AppNotification.priority` (API-011): `urgent` (anything else or missing = `normal`) is shown with a red "Urgent" label and a red-tinted row in Updates, and for 12 h (until dismissed) as the prominent red `UrgentUpdateBanner` above the other tabs and in the Live Activity's urgent block.
-- `event.theme` (API-023, `Event.theme` / `EventTheme`, lenient: a bad `#RRGGBB`, a missing role or mode = the default for it; `ThemeColors.swift`) wins over `accent_color`: primary = the tint (TabView, glass prominent buttons, links; a dynamic light / dark colour), secondary = a light wash on cards (`blockCardBackground`), tertiary = progress bars; the Live Activity's accent = the light primary. Screenshot mode keeps the brand purple. Without a theme: `display.accent_color` (or the event's) tints the app. Otherwise the tint is the asset `AccentColor` (brand purple `#431F86`, `#9D7BEA` in dark mode; same in the App Clip's asset catalog), never system blue.
 - Live updates (API-007): silent `content_updated` pushes drive them; `ContentView` adds a fallback `refreshBundle(silent: true)` poll at `AppState.liveRefreshInterval` (`LiveRefreshPolicy`: 60 s without a push token — not registered or registration failed — 5 min safety poll with one, 15 s while the last refresh failed). No `isLoading` spinners for polls/pushes.
 - Offline copy (API-007): every applied bundle is saved as one `SavedEvent` (raw bundle JSON + ETag + last refresh, atomic write) in `Application Support/attnd-event/event.json` (`EventStore`, excluded from backup) and restored at launch before any network, so the event opens offline. The file also records the catalogue (`SavedEvent.sections`); its ETag is only sent again for a body of this build's catalogue (`usableETag`), so a 304 never keeps a body made for another one. Network/server errors never clear it; only a 404 from the bundle (or lookup), leaving or switching events does (with the images). The App Clip uses the same code (the system may purge its storage).
 - Image cache (API-007): `ImageStore` keeps location images, the logo(s) and the flyer (image or PDF) in `Application Support/attnd-images/<sha256(url)>.<ext>` — Application Support rather than Caches because Caches may be purged exactly when the attendee is offline at the venue; excluded from backup. After every applied bundle (and on restore) it prefetches every referenced URL (4 at a time; files older than 24 h are re-downloaded, keeping the old one on failure), then deletes files the bundle no longer references; ≤ 15 MB per file, 300 MB total (largest referenced files dropped first). Views use `CachedImage` (memory → disk → network), never `AsyncImage`; `FlyerView` loads the cached file into its `WKWebView` with a sniffed MIME type.
+
+## Server-driven screens and display
+
+The rules both apps follow (the header, layout validation, facts, catalogue 2 screens, display defaults, tabs, theme
+roles, status pills, swipe to dismiss, the in-app banner) are in
+[`../Attnd-Web/docs/shared/screens.md`](../../Attnd-Web/docs/shared/screens.md). How iOS builds them:
+
+- **Header and saved copy**: `APIClient` sends `X-Attnd-Sections` = `SectionCatalogue.version` (2) on every `bundle/`
+  request. `SavedEvent.sections` records the catalogue of the saved body; `SavedEvent.usableETag` is the ETag only
+  when it equals this build's (`AppState` sends it, test `testSavedCopy_ETagPerCatalogueAndHomeKept`).
+- **Rules** (`ScreenLayout.swift`, pure, also run in the Linux harness): `LayoutScreen`, `LayoutSection` (`when` is
+  the JSON's `when`), `ScreenLayouts` (decoded with `lenient` / `lossyArray`; `LossyScreens` decodes each screen on its
+  own), `SectionCatalogue` (`version`, `facts`, `states`; its types come from `ComponentCatalogue.screenTypes` in
+  `Component.swift`), `ScreenLayout` (`defaults`, `validate`, `sections(for:)`, `matches`, `resolve`, `holds`),
+  `ScreenFacts` (`common`, `item`, `place`, `event`, `subject`), `AboutText`, `TabListLayout`, `UpdatesLayout`,
+  `OnboardingLayout`, and the fold rules `DetailColumns`, `HomeColumns`, `TabletopSplit`, `FoldRules`
+  ([`features/iphone-duo.md`](features/iphone-duo.md)). Tests `ScreenLayoutTests`, `ComponentTests`.
+- **App state** (`ScreenLayoutViews.swift`): `AppState.screenLayouts` (nil in screenshot mode),
+  `screenFactsState(now:)` (`modelAvailable` = `hasAssistant`, plan and likes = My schedule not empty),
+  `screenSections(_:now:subject:facts:)`, `layoutSections(_:)`, `scheduleTabLayout`, `placesTabLayout`,
+  `placesUpdateBanner(on:)`. The place detail sets `withinWalk` from the attendee's distance (≤ 8,000 m,
+  `LocationsView.swift`).
+- **The one renderer**: `ComponentView` / `ScreenComponentView` (`ScreenLayoutViews.swift`, drawing with the
+  assistant's `Components/` library) for Home and chat components; the detail screens (`ScheduleItemDetailView`,
+  `LocationDetailView`), `EventInfoView`, Options' event rows and the map overlay draw each resolved section with their
+  own pieces. `HomeTab` / `HomeScreen`: nothing but the `home` sections, taps push the detail on Home's own stack;
+  Home's urgent card is `SwipeAwayUrgentCard` (a horizontal drag past 100 pt; it uses the banner's per-event dismissed
+  urgent ids); the header line is `HomeHeaderText`; Up next is `MyScheduleUpNext`.
+- **Catalogue 2**: the Schedule tab (`ScheduleView.swift`) shows `MyScheduleSection` and the featured section only
+  when not searching, not filtered to a place and not in the map's linked pane; Places (`LocationsView.swift`) the
+  featured places only when not searching. The Updates tab draws `UpdatesLayout.groups`; onboarding
+  `OnboardingLayout`.
+- **Tabs** (`TabLayout.swift`): `TabLayout.resolve(_:hasFlyer:screenshotMode:)`, `withHome()`, `title(_:screenshotMode:)`,
+  `optionsTab`; `MapNavigation` is the Map tab's stack. `DisplayConfig` (`Models.swift`) holds the defaults and
+  `maxTabs` (5); `tab_view` sends `home` for Home. Tests `TabLayoutTests`. The tab bar is the system's (`TabView`;
+  [`features/liquid-glass.md`](features/liquid-glass.md)).
+- **Theme** (`ThemeColors.swift`): `Event.theme` / `EventTheme` (`Models.swift`, `HexColor`); `ThemePalette.dynamic`
+  makes a light / dark `UIColor`; `AppState.tintColor` (theme primary, else `accentHex`; nil = the asset
+  `AccentColor`, `#431F86` / `#9D7BEA`, the same in the App Clip's asset catalog), `themeSoftColor`,
+  `themeHighlightColor`, `liveActivityAccentHex`, `liveActivityTheme` (`LiveThemeMapping`). `.eventTheme(_:)` sets the
+  `.tint` (TabView, glass prominent buttons, links) and the environment values `themeSoft` (a 12 % wash on
+  `blockCardBackground`, `Components/AssistantCards.swift`) and `themeHighlight` (progress bars). Screenshot mode: no
+  theme, no accent.
+- **Status pills** (`ContentView.swift`): `EventStatusBadgeKind.all` (ids `ended` / `refresh` / `instant`, text from
+  `LastUpdatedText.badgeTitle`), drawn by `eventStatusBanners` in a `GlassEffectContainer`. On the list tabs (Places,
+  Schedule, Updates, Flyer) they take a top safe-area inset of `EventStatusBadgeKind.reservedTopHeight` (36 pt per
+  pill, `reservedHeight`; the list starts below and scrolls under it); over the map they float
+  (`reservesSpace: false`) and the map chips move down by the same height. Touches pass through around them; they go
+  through `ReservedRegionAvoiding` (clear of the fold and camera housings). Dismissed ids are
+  `AppState.dismissedStatusBadges` (session only).
+- **Swipe to dismiss**: `SwipeUpToDismiss` / `SwipeDismissRule` (`DisplayLogic.swift`, test
+  `DisplayLogicTests.testSwipeDismissRule`), on the pills, `LatestUpdateBanner`, `UrgentUpdateBanner` and the in-app
+  banner; the fixed banner above each tab but Updates is `latestUpdateBanner(enabled:)`, off on Home while Home's
+  layout places `update_banner`.
+- **In-app banner**: `InAppBannerOverlay` over the tab view; `AppState.showInAppBanner` (6 s, urgent 10 s; never in
+  screenshot mode) / `dismissInAppBanner`; the system banner is suppressed while the app is active.
+
+### Differences from the shared rules
+
+- **Text on the tint** is left to the system (SwiftUI picks the label colour on a tinted control) rather than
+  computed with the WCAG on-colour rule; the server already adjusts each theme primary so white or ink reads on it.
+  There are no container colours to fill, so nothing else needs an on-colour.
+- **Pills reserve space** on the list tabs (above) so they never cover the first row; on Android they overlay.
+- `within_walk` is set only on the place detail (the only screen with a subject at a distance).
 
 ## Tickets (parked)
 

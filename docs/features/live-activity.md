@@ -1,6 +1,6 @@
 ---
 kind: reference
-summary: The Live Activity: what it follows, content, start, running late, updates, links and buttons, urgent, views; reminders; onboarding.
+summary: How iOS implements Follow on Lock Screen (the Live Activity: start, scheduled start, push token, links, views, theme), reminders and the onboarding cards.
 read-when: changing the Live Activity, its widgets, reminders or onboarding
 owns:
   - "Attnd/LiveActivity*.swift"
@@ -10,25 +10,109 @@ owns:
   - "AttndTests/LiveFollowTests.swift"
   - "tools/simulator/**"
 shared:
-  - shared/glance.md
+  - shared/live-follow.md
+  - shared/planner.md
   - shared/my-schedule.md
 ---
 # Follow on Lock Screen, reminders, onboarding (iOS)
 
-## Follow on Lock Screen (Live Activity), reminders, onboarding
+The rules: [`../Attnd-Web/docs/shared/live-follow.md`](../../../Attnd-Web/docs/shared/live-follow.md) (what it follows,
+content, start, links, urgent, reminders) and, for onboarding,
+[`../Attnd-Web/docs/shared/planner.md`](../../../Attnd-Web/docs/shared/planner.md) §7. This doc says how iOS implements
+them. The app and the App Clip (the clip through its own `AttndClipWidgets` extension); never in screenshot mode.
 
-Shared spec §7–8 (`glance_plan_spec`, same rules as Android's Live Update where they overlap); the app and the App Clip (the clip through its own `AttndClipWidgets` extension), never in screenshot mode. Rules in `LiveFollowLogic.swift` (tests: `LiveFollowTests`, fixed `now`, America/Chicago), runtime in `LiveFollowController.swift`, views in `AttndWidgets/EventLiveActivity.swift`.
+## Files and types
 
-- **What it follows** (`LiveActivityPlanner.followDay`): today while one of its items (or My schedule's timed places, `FollowPlace`) hasn't ended (items still running from yesterday count for today), else the next event day; the plan's items of that day when one of them is still ahead (`planned`, `FollowDay.followsPlan`, content `follows_plan`), else My schedule's items and timed places of that day when one is still ahead, else every item of the day (plan > My schedule > now/next, like Android). `FollowDay.eventItems` keeps every item of the day for the fallback below. One activity per event day (`EventActivityAttributes.dayStart`); ActivityKit's 8 h limit makes it restart each day.
-- **Now / Next always filled** (`content`): Now = My schedule's entry in progress (started last), else what's on at the event (`now_source` "event", shown as "At the event": the item in progress nearest the user's position, else the earliest started); Next / after = My schedule's next two entries not started yet (minus skipped items), else the event's own (`next_source`); `free_until` while My schedule has a gap ("Free until 3:00 · Next: X at Y"); before the gates "Gates open 10:00 · First: X". **No direction, distance or walk from the user's position since ** (they froze between app visits; the controller passes no position, so `next_point` / `next_distance` / walk stay empty; the fields and views remain for older content). Before: **Direction and distance to Next** ("↗ 0.4 mi · 8 min walk", VoiceOver "Northeast, 0.4 miles"; `Compass` / `TargetDirection` / `DistanceText`): computed by the app whenever it updated the activity, from the last position ≤ 30 min old (`UserLocationTracker.locationAt`) within 8 km; north-relative (a Live Activity can't read location or the compass, and there is no background location); none under 20 m. Walk minutes (`WalkTime` estimate) follow the same age rule; `opensAt` while the event's start (gates) is ahead today; `dayComplete` + count for the end-of-day summary (an activity whose day is over ends with the summary, dismissed after 30 min). `staleDate` = next change (current ends, next starts, gates open) + 1 min, else +1 h; views show "Open Attnd to update" when stale. Countdowns and progress are `Text(timerInterval)` / `ProgressView(timerInterval)`, so they tick without updates.
-- **Starts on join** (a way back into the App Clip after a force quit): Follow on Lock Screen is on by default, and while the app is in the foreground the activity starts at once even when the followed day is hours or days ahead (the scheduled start and "tap to follow" stay for the background); until something is in My schedule its header says "Tap ♥ on anything and it shows here" (`ContentState.hint`, `LiveActivityPlanner.emptyHint`); countdowns more than an hour out read "2 hr, 5 min" / "2 days" (`Text(_, style:.relative)`), the last hour ticks. Apple Watch Smart Stack (`.small`): never an empty first line (the event's name), the countdown shrinks to fit, the hint while nothing is next.
-- **Start** (`decision`): from 2 h before the first followed item or the gates (whichever is first), on that day, while the app is in the foreground (scene activation, any change). Before that, from the foreground, it is **scheduled** with iOS 26's `Activity.request(…, style: alertConfiguration: start)` (the system starts it at that time even in the background, with an alert; only ≤ 36 h ahead; the start time is remembered in `pref.liveActivity.scheduledStarts`, so a changed time replaces the pending one). Checked: iOS 26/27 still allow no other background start except a `LiveActivityIntent` or a push-to-start, so when scheduling isn't possible (app in the background, or ActivityKit refused) a local notification at that time says "Prairie Lights in 2 h · tap to follow on your Lock Screen" (`FollowPromptText`, category `attnd.follow`); tapping it opens the app at the item and starts the activity (`forcedDay` skips the 2 h lead for today). "Start Now" in Options does the same.
-- **Running late** (assistant spec §6): when following the plan and the user is > 100 m from the next item's location at its departure time (`LiveAssist.runningLate`), the content gets `leave_by` + `late_state` (`leave_now` / `cant_make_it`) and the Up next row says "Leave now" / "Running late". The assistant shows the same as a live hint with Directions / swap chips; auto check-off (≥ 10 min within 150 m while it ran, from position samples while a screen already tracks the location), skipped items, gap fillers, organizer changes and the day's recap are hints there too.
-- **Updates**: every applied bundle (so the silent `content_updated` push), hearts, skips, location changes (walk minutes) and the buttons; identical content is not re-sent. No background app refresh (removed: App Clips can't run background tasks; between foreground visits the activity's own timers tick and silent pushes refresh it).
-- **Links and buttons**: the whole activity → Updates at the urgent announcement, else Now's / Next's item (a timed place → its detail, `place/<id>`); "Map" → the Map tab at the next location (the card draws the walking route); the urgent block → Updates at it. Routed by `AttndApp.onOpenURL` → `AppState.openLiveActivityLink` (scheme `attnd-live` in `CFBundleURLTypes`; links for another event are ignored). Buttons (Lock Screen and expanded Dynamic Island only; compact/minimal regions are tap-to-open): Skip (next item) and Map, Dismiss (urgent). **No Heart / Add button** (the space shows more about Next).
-- **Urgent (API-011)**: activities start with `pushType: .token` (falling back to none); each token from `pushTokenUpdates` (hex) goes to `POST devices/` as `live_activity_token`, `null` when that activity ends or following is turned off (`AppState.setLiveActivityToken`, retried with the next `syncDevice`). The server's ActivityKit push replaces the content state with `{"urgent": {...}}` only; the app's next update refills the rest and keeps `urgent` (the bundle's newest urgent announcement ≤ 12 h old, else the pushed one) until dismissed or 12 h old. A new urgent block in a local update alerts (lights the screen). Urgent announcements also get the red-tinted `UrgentUpdateBanner` above every tab except Updates (takes the newest-update banner's place; dismissed per event in `EventPersonalState.dismissedUrgentIds`). The **Time Sensitive Notifications** entitlement (`com.apple.developer.usernotifications.time-sensitive`) is in `Attnd.entitlements` only (not the clip's: unverified that App Clip App IDs offer it; without it the clip's alerts arrive as active, not time-sensitive) (the urgent alert push uses `interruption-level: time-sensitive`; reminders are time-sensitive too).
-- **Views** (every presentation shows Now and Next): Lock Screen (Apple's limit 84–160 pt tall, 14 pt margins: content ≤ 126 pt; one header row with the event name and "Free until 2:00" / "Gates open 10:00" / the stale note (never Next's name again), or the compact urgent block; Now ("At the event") + progress on a soft card; Next with time · place · "↗ 0.4 mi · 8 min walk" and the countdown; one row with "Then: X" and the small Skip / Map buttons; `ViewThatFits` drops the Then text, the direction, Now's place, the Now row, then the urgent body and Next's detail line at larger Dynamic Type — never Next or the buttons; previews for every state; StandBy uses it too), Dynamic Island compact (leading = Now's name, short; trailing = Next's countdown; where `isDynamicIslandLimitedInWidth` (iPhone Duo's vertical island on the outer right edge, behind `IOS27_SDK`) a progress ring and Next's clock time; the trailing region is never empty), minimal (progress ring or icon), expanded (Now on top, Next with countdown, direction and walk, Then, the buttons; or the urgent block), `.supplementalActivityFamilies([.small])` for Apple Watch Smart Stack and CarPlay (two lines: Now / Next). **Theme** (API-023, `attributes.theme`): primary for progress, buttons and the island's keyline, secondary for the Now card's soft background, tertiary for "Now" and the countdown, light / dark per appearance (the island always dark); without a theme (or with the organizer's apps switch off: the server sends none) the event's accent; urgent stays red; no activity in screenshot mode. Attributes are fixed per activity, so a changed theme or accent ends the activity and starts a new one (foreground only). Previews in the file. Times in the event's zone.
-- **Options**: "Follow on Lock Screen" per event (`EventPersonalState.followOnLockScreen`; default **on**, `AppState.followsOnLockScreen`), "Start Now". "Tell Me When I Arrive" (the `CLMonitor` venue circle, Always location) was removed everywhere; old `notifyOnArrival` / `arrivalPromptDay` values are ignored and `pref.venueMonitorKey` is deleted at launch.
-- **Reminders** (`ReminderPlanner`): 15 min before each hearted or planned item, "Prairie Lights in 15 min · 8 min walk" (walk from the last known position, within 8 km and > 20 m) / "Main Stage · 7:30 PM", category `attnd.reminder`, only with the notification opt-in and permission, at most 40, rescheduled (ids `attnd.reminder.<event>.<item>`) whenever hearts, content or the opt-in change and removed outside an event. Local notifications carry `attnd_local` / `attnd_event` / `attnd_item` (never `type`), so `PushPayload` ignores them; `AppDelegate` sends their taps to `LiveFollowController.handleNotificationTap`.
-- **Onboarding** (`OnboardingView`, `EventSheet.tour`): after the first join on the device (`pref.onboardingSeen`; `AppState.pendingTour` → ContentView presents it), skippable, reopened from Options → Tour, never in screenshot mode. Cards: what you can do; location (prompt); notifications (prompt); "Plan your day" only when `AppState.modelReady` (Apple Intelligence on-device model; never in screenshot mode) with `PlanRequest.examples` (Android's: "Plan my <weekday> around <top tag> and <next tag>" from schedule tags, skipping general/free/music/demo and family tags; "I've got 3 hours, show me the highlights"; "Kid-friendly afternoon" when an item has a family tag; the question "What's on near me right now?"). A plan chip makes the plan and opens the plan page (`AppState.useExample`); the question opens the plan page and asks it as a model turn (`useExample` → `assistant.submit(_, forced: .ask)`).
-- **App Clip**: the same Live Activity, reminders, "tap to follow" notification and Live Activity push token as the app (`AttndClipWidgets` draws it; App Clips may offer Live Activities only through a widget extension of their own). ActivityKit may refuse a scheduled start in a clip; the code falls back to the "tap to follow" notification like the app when the system says no.
+- `LiveFollowLogic.swift` (pure; tests `LiveFollowTests`): `LiveActivityPlanner` (`followDay`, `inputs`, `decision`,
+  `content`, `staleDate`, `urgent`, `emptyHint`), `LiveThemeMapping`, `ReminderPlanner`, `FollowPromptText`.
+  `FollowDay` (`dayStart`, `followsHearts`, `items`, `gatesOpen`, `startAt`, `endAt`, `places`, `eventItems`),
+  `FollowPlace` (My schedule's timed places).
+- `LiveFollowController.swift`: the runtime (starts, updates, ends, push tokens, reminders, the "tap to follow"
+  notification, notification taps). The planning walks the whole schedule, so it runs off the main actor on a copy
+  (`LiveFollowInputs.compute`).
+- `LiveActivity*.swift`: `EventActivityAttributes` (`eventId`, `eventName`, `accentHex`, `timeZoneIdentifier`,
+  `dayStart`, `theme`) and its `ContentState` (`current`, `next`, `after` slots, `walk_minutes_to_next`, `urgent`,
+  `opens_at`, `follows_hearts`, `follows_plan`, `day_complete`, `completed_count`, `now_source`, `next_source`,
+  `free_until`, `next_point`, `next_distance`, `next_direction_label`, `hint`, `buttons`, `stale_text`, `leave_by`,
+  `late_state`; every field optional, so the server's urgent-only push decodes).
+- `AttndWidgets/EventLiveActivity.swift`: the views and their previews (every state).
+
+## How iOS does it
+
+- **One activity per event day** (`EventActivityAttributes.dayStart`); ActivityKit's 8 h limit makes it restart each
+  day. `followDay` still takes a `planned` set (tested by `testFollowDay_PlanWinsOverHearts`); the controller passes
+  none, so it follows My schedule, else the day.
+- **Setting**: `EventPersonalState.followOnLockScreen` (nil = on, `AppState.followsOnLockScreen`). Options: "Follow on
+  Lock Screen" and **Start Now** (a forced start). "Tell Me When I Arrive" (the `CLMonitor` venue circle) is gone; old
+  `notifyOnArrival` / `arrivalPromptDay` values are ignored and `pref.venueMonitorKey` is deleted at launch.
+- **Start**: while the app is in the foreground (scene activation, any change) it starts at once, even for a day ahead
+  (a way back into the App Clip after a force quit). Before `startAt`, from the foreground, it is **scheduled** with
+  iOS 26's `Activity.request(…, style:, alertConfiguration:, start:)` (the system starts it at that time even in the
+  background, with an alert; only ≤ 36 h ahead; the time is remembered in `pref.liveActivity.scheduledStarts`, so a
+  changed time replaces the pending one). iOS 26/27 allow no other background start except a `LiveActivityIntent` or
+  push-to-start, so when scheduling isn't possible (app in the background, or ActivityKit refused) a local
+  notification at that time says "Prairie Lights in 2 h · tap to follow on your Lock Screen" (`FollowPromptText`;
+  "Gates open in 2 h" when the gates come first; category `attnd.follow`, id `attnd.follow.<event>`); tapping it opens
+  the app at the item and starts the activity (`forcedDay` skips the 2 h lead for today).
+- **Updates**: `Activity.update` with `staleDate` and `relevanceScore` (100 with an urgent block, else 50); a new
+  urgent block in a local update alerts (lights the screen). No background app refresh (App Clips can't run
+  background tasks); between foreground visits the activity's own timers tick and silent pushes refresh it.
+- **Push token (API-011)**: activities start with `pushType: .token` (falling back to none); each token from
+  `pushTokenUpdates` (hex) goes to `POST devices/` as `live_activity_token`, `null` when that activity ends or
+  following is turned off (`AppState.setLiveActivityToken`, retried with the next `syncDevice`). The server's push
+  replaces the content state with `{"urgent": {...}}` only; the app's next update refills the rest and keeps `urgent`
+  (`LiveActivityPlanner.urgent`). The **Time Sensitive Notifications** entitlement
+  (`com.apple.developer.usernotifications.time-sensitive`) is in `Attnd.entitlements` only (not the clip's: unverified
+  that App Clip App IDs offer it; without it the clip's alerts arrive as active); the urgent alert push uses
+  `interruption-level: time-sensitive`.
+- **Links**: scheme `attnd-live` (`CFBundleURLTypes`), routed by `AttndApp.onOpenURL` →
+  `AppState.openLiveActivityLink`; a timed place opens `place/<id>`; `attnd-live://event/<id>/plan` opens Ask Attnd
+  (the Schedule tab without the model). Buttons are `LiveActivityIntent`s, on the Lock Screen and the expanded Dynamic
+  Island only (compact / minimal are tap-to-open): Skip and Map (per `buttons`), Dismiss (urgent). Skips are stored in
+  `EventPersonalState.skippedItems`.
+- **Views** (every presentation shows Now and Next):
+  - **Lock Screen** (Apple's limit 84–160 pt tall, 14 pt margins: content ≤ 126 pt): one header row with the event name
+    and "Free until 2:00" / "Gates open 10:00" / the stale note (`stale_text`, else "Open Attnd to update"; never
+    Next's name again), or the compact urgent block; Now ("At the event") + progress on a soft card; Next with time ·
+    place and the countdown; one row with "Then: X" and the small Skip / Map buttons; `ViewThatFits` drops the Then
+    text, Now's place, the Now row, then the urgent body and Next's detail line at larger Dynamic Type, never Next or
+    the buttons. StandBy uses it too. End of day: "That's a wrap for today".
+  - **Dynamic Island**: compact leading = Now's name (short), trailing = Next's countdown; where
+    `isDynamicIslandLimitedInWidth` (iPhone Duo's vertical island on the outer right edge, behind `IOS27_SDK`) a
+    progress ring and Next's clock time; the trailing region is never empty. Minimal: progress ring or icon. Expanded:
+    Now on top, Next with countdown, Then, the buttons; or the urgent block.
+  - **Apple Watch Smart Stack and CarPlay**: `.supplementalActivityFamilies([.small])`, two lines (Now / Next); never an
+    empty first line (the event's name), the countdown shrinks to fit, the hint while nothing is next.
+  - Countdowns and progress are `Text(timerInterval:)` / `ProgressView(timerInterval:)`; more than an hour out they
+    read "2 hr, 5 min" / "2 days" (`Text(_, style: .relative)`), the last hour ticks.
+  - **Theme** (API-023, `attributes.theme`, `LiveThemeMapping`): primary for progress, buttons and the island's keyline,
+    secondary for the Now card's soft background, tertiary for "Now" and the countdown, light / dark per appearance
+    (the island always dark); without a theme (or with the organizer's apps switch off: the server sends none) the
+    event's accent. Attributes are fixed per activity, so a changed theme or accent ends the activity and starts a new
+    one (foreground only).
+  - The views still draw "↗ 0.4 mi · 8 min walk" (VoiceOver "Northeast, 0.4 miles") when older content carries
+    `next_point` / `next_distance`; current content never does.
+- **Reminders** (`ReminderPlanner`, scheduled as `UNNotificationRequest`s): category `attnd.reminder`,
+  `interruptionLevel = .timeSensitive`, only while `AppState.notificationsEnabled` (the notification opt-in) and the
+  permission allow alerts, never for an archived event. Local notifications carry `attnd_local` / `attnd_event` /
+  `attnd_item` (never `type`), so `PushPayload` ignores them; `AppDelegate` sends their taps to
+  `LiveFollowController.handleNotificationTap`. At most 40 because iOS keeps at most 64 pending local notifications per
+  app.
+- **Onboarding** (`OnboardingView`, `EventSheet.tour`): after the first join on the device (`pref.onboardingSeen`;
+  `AppState.pendingTour` → ContentView presents it), reopened from Options → Tour. The plan card needs
+  `AppState.modelReady` (Apple Intelligence's on-device model) and `PlanRequest.examples`; the organizer's cards come
+  from `OnboardingLayout`. A plan chip makes the plan and opens the plan page (`AppState.useExample`); the question
+  opens it and asks as a model turn (`assistant.submit(_, forced: .ask)`).
+- **App Clip**: the same Live Activity, reminders, "tap to follow" notification and push token as the app
+  (`AttndClipWidgets` draws it; App Clips may offer Live Activities only through a widget extension of their own).
+  ActivityKit may refuse a scheduled start in a clip; the code falls back to the "tap to follow" notification. When the
+  full app takes over (`AppHandover.clipSuperseded`) the clip ends its activities and reminders.
+
+## Differences from the shared rules
+
+- **Running late is not shown on the Live Activity**: the controller adds `leave_by` / `late_state` only when
+  `day.followsPlan`, which is never true since the follow uses My schedule; Android shows it while following My
+  schedule. The assistant's live hint still shows it.
+- **Reminders follow the notification opt-in** (`notificationsEnabled`), not Follow on Lock Screen; there is no
+  separate reminders setting.
+- **No late reminders**: a reminder whose time has passed is not scheduled (iOS delivers local notifications on time).

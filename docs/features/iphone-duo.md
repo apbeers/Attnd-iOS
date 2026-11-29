@@ -1,6 +1,6 @@
 ---
 kind: reference
-summary: Apple guidance, PanePair, reserved regions, tabletop, fold continuity, the premium Duo screens.
+summary: Apple's iPhone Duo guidance, how iOS builds the shared two-pane and posture rules (PanePair, reserved regions, columns, tabletop, Undo toast, fold continuity), and the iOS-only Duo screens.
 read-when: changing anything layout-related, panes, the map arrangement or Duo features
 owns:
   - "Attnd/PanePair.swift"
@@ -13,29 +13,166 @@ owns:
   - "scripts/ci/duo_hinge.m"
   - ".github/workflows/duo-screenshots.yml"
   - "docs/checklists/iphone-duo.md"
+shared:
+  - shared/foldables.md
 ---
 # iPhone Duo and foldables
 
-## iPhone Duo / Foldables
+The rules both apps follow (PanePair, the primary pane per screen, `FoldPosture`, `DetailColumns`, `HomeColumns`, the
+tabletop glance and split, the Undo toast pane, keeping state) are in
+[`../Attnd-Web/docs/shared/foldables.md`](../../../Attnd-Web/docs/shared/foldables.md). This doc is how iOS builds
+them, Apple's guidance, and the Duo screens only iOS has. Manual test matrix:
+[`docs/checklists/iphone-duo.md`](../checklists/iphone-duo.md).
 
-**iPhone Duo is brand new (released late Oct 2026): always check online for the latest Apple docs,
-Xcode/simulator release notes and App Store Connect behaviour before working on anything Duo-related —
-don't rely on model training data.** As of: Duo screenshots (inner 2007×2853, outer 1398×2034)
-are accepted in App Store Connect and via the API as `APP_IPHONE_DUO` (not yet in Apple's API reference),
-show a "made for iPhone Duo" badge, and become required in April 2027 for apps on the iOS 27.1 SDK or later;
-Xcode 27.1's Device Hub simulator can open, close and partially fold the Duo (UI only; there is still no `simctl` command, so CI keeps `scripts/ci/duo_hinge.m`); captures need `simctl io … screenshot --display=…`. Folding is a resize and trait change, not a scene teardown: never rebuild state on a size change. On Duo the Dynamic Island is vertical on the outer display's right edge and `isDynamicIslandLimitedInWidth` is true; iOS 27–27.2 breaks the layout when the compact trailing region is empty, so it always has content (`EventLiveActivity.swift`).
+## The platform
 
-Follow Apple's "Preparing your app for iPhone Duo":
-- Build with the latest Xcode; support all orientations; never use `UIScreen` bounds, `userInterfaceIdiom` or interface orientation for layout — use size classes and container geometry.
-- Use system bars only. Toolbar items always have an icon **and** a title (`Label`), so they work in vertical bars. Keep must-see items pinned (`.pinnedTrailing`).
-- Floating overlays go through `ReservedRegionAvoiding` so they avoid the fold and camera housings.
-- Two panes = `PanePair` (ArrangementView on 27.1+), only at the top of a tab or cover (never inside `NavigationSplitView`, `List` or `ScrollView`); the primary pane is the one that matters alone (map, flyer, chat, Home's first column) and is placed leading / top by the system. Places and Schedule keep `NavigationSplitView` (HIG: it adapts by itself). Item / place details keep `DetailColumns` (inside a NavigationSplitView's detail, where an arrangement doesn't belong). Reserved regions are read only by custom pieces (floating overlays, the tabletop glance, the Undo toast, the audit overlay).
+**iPhone Duo is brand new: always check online for the latest Apple docs, Xcode / simulator release notes and App
+Store Connect behaviour before working on anything Duo-related; don't rely on model training data.**
+
+- Duo screenshots (inner 2007×2853, outer 1398×2034) are accepted in App Store Connect and via the API as
+  `APP_IPHONE_DUO` (not yet in Apple's API reference), show a "made for iPhone Duo" badge, and become required in
+  April 2027 for apps on the iOS 27.1 SDK or later.
+- Xcode 27.1's Device Hub simulator can open, close and partially fold the Duo (UI only; there is no `simctl`
+  command, so CI keeps `scripts/ci/duo_hinge.m`); captures need `simctl io … screenshot --display=…`.
+- On Duo the Dynamic Island is vertical on the outer display's right edge and `isDynamicIslandLimitedInWidth` is
+  true; iOS 27–27.2 breaks the layout when the compact trailing region is empty, so it always has content
+  (`EventLiveActivity.swift`). On the vertical island the compact trailing clock is rounded, bold and tabular and
+  urgent is one bold symbol.
+- Apple's docs pages are a JavaScript shell; read their text from the JSON mirror:
+  `https://developer.apple.com/documentation/<path>` →
+  `https://developer.apple.com/tutorials/data/documentation/<path>.json` (HIG:
+  `/design/human-interface-guidelines/<page>` → `/tutorials/data/design/human-interface-guidelines/<page>.json`); the
+  text is in `primaryContentSections` (e.g. `documentation/technologyoverviews/preparing-your-app-for-iphone-duo`).
+
+Following Apple's "Preparing your app for iPhone Duo" and HIG "Designing for iPhone Duo":
+
+- Build with the latest Xcode; support all orientations; never use `UIScreen` bounds, `userInterfaceIdiom` or the
+  interface orientation for layout: size classes and container geometry only.
+- System bars only; nothing overrides them. The **tab bar** is the system default (no `defaultTabBarPlacement`; it
+  goes vertical on the outer display and in side positions on the inner one). Toolbar items always have an icon
+  **and** a title (`Label`), so they work in vertical bars; must-see items are pinned (`.pinnedTrailing`, the heart
+  on details). `tabViewBottomAccessory` doesn't fit the My plan button (a full-width accessory, not a button in a
+  vertical bar) and a search-role tab would make it a tab, so the button stays floating.
 - Hero images use `.backgroundExtensionEffect()`.
-- build (checked against Apple's "Preparing your app for iPhone Duo"): the My plan chat's `ArrangementView` uses `.split.axes(.horizontal)` (side by side only when wider than tall); Home goes two columns from 700 pt of its own container width (`HomeScreen.twoColumnWidth`), never device checks; the composer, chips and working line sit in the chat column's bottom safe-area inset (system containers keep them off the camera housing; the arrangement keeps them off the fold). Manual cases in `docs/checklists/iphone-duo.md`.
-- New-SDK symbols live in `PanePair.swift` / `FoldableLayout.swift` (+ the widget's island width) behind `#available(iOS 27.1, *)` (27.0 for a few); the app always builds with the 27.2 SDK, so there is no SDK compile flag any more (`IOS27_SDK` removed). Reserved regions are queried per kind (`.division` fold, `.occlusion` cameras); there is no "all" kind.
-- pass: **tab bar** = the system default (no `defaultTabBarPlacement`; it goes vertical on the outer display and in side positions on the inner one); detail screens go **two columns** from 700 pt (`DetailColumns`: place header / walk map / directions, item header / place / countdown leading); **tabletop** (`FoldPosture.of` from the `.division` regions: a horizontal fold across the middle) splits Home into a viewing half (header, urgent, countdown, map) and a list half (`TabletopSplit`); the plan / search buttons, the tab banners and the Undo toast go through `ReservedRegionAvoiding` (the chat doesn't: its composer is a system bottom inset, the arrangement splits on the fold); Debug/Dev builds draw the reserved regions and floating frames with `-AttndDebugRegions YES`; the manual **Duo screenshots** workflow (`duo-screenshots.yml` → `scripts/ci/duo_audit.sh`, Debug build in its normal mode with `-AttndAudit <home|schedule|map|locations|place|chat>`, `AppState.launchForAudit`) captures folded / unfolded / unfolded-wide / tabletop with a black-capture check (artifact `duo-audit`; manual workflows need the file on `main`). Unseen on hardware.
-- ** (Duo simulator)**: the **Map tab has no navigation bar** (the map runs under the status bar and, unfolded, to the fold / pane edge; overlays keep to the safe area) and its buttons (whole event, my location) plus My plan / search sit in **one row in the bottom-leading corner**, away from the vertical tab bar and the camera island; unfolded the map and the Now & Next pane share the screen ( a `PanePair`: the map is the primary, so the system places it leading / top and the pane trailing / below; had the pane leading); the camera survives fold / unfold (`AppState.lastMapRegion`, restored when the new Map has no region; never the world camera). Unfolded (regular width) the map buttons and My plan / search are a small vertical group at the map's trailing edge by the tab rail; folded they're the bottom-leading row. **Details** (item / place) unfolded: two columns only with ≥ 3 sections besides the header side (`DetailColumns`), equal margins and a 32–48 pt gutter at the fold, both from the same top; otherwise one centred readable column (≤ 680 pt); no title text in the bar (the header card shows it; the title stays for Back / VoiceOver); the heart is a pinned, labelled item. The Undo toast sits just above the floating button row (no phantom tab bar on the Duo), Undo in the event tint. **Home unfolded** = two independent columns (`HomeColumns.split`, balanced by rough heights, order kept within each) that start at the top, the leading one ending at the fold when the system reports one. `tabViewBottomAccessory` was considered for the My plan button and rejected (Apple: a full-width accessory above the bar or inline when collapsed, not a button in a vertical bar), and a search-role tab would make it a tab; so the button stays floating (on the Map in the bottom-leading row). **Fold continuity** (`FoldRules`, tested): primary panes — Map: the map; Schedule / Places: the list (a selected detail is pushed over it when folded); Home: one ordering of sections; My plan: the chat; details: the detail. ** (build after 179)**: the Map tab keeps **one map** for every posture (`MapTab`: the map is the `PanePair`'s primary, always the same view, so its identity — one `MKMapView` — survives fold / unfold; the system splits on the fold); its selection, chips and time travel live in `MapUIState` (MapTab), so the pane's pick is the selected pin when folded. Home keeps its top section across fold / unfold / tabletop (`scrollPosition(id)` + `scrollTargetLayout`); Schedule / Places rely on `NavigationSplitView` keeping its sidebar list across collapse (unverified on hardware); the chat anchors to the bottom; sheets, pushed stacks, composer text and search text are app or controller state. The **Undo toast** stays in one pane: where the action was tapped (`HeartButton` records its window x, `UndoToast.touchX`), else the primary pane (always leading under `PanePair`), centred there, never across the fold (the reported `.division`, or the middle of a flat-open portrait inner display), above the floating button row (`UndoToastPane`). **Tabletop Home**: the top half is a glance that never scrolls (`TabletopGlanceView`: the event, the time, the urgent announcement in solid red, Now with its progress and Next with a live countdown, big type that scales to the half; Options' gear when Home is the Options tab), the bottom half the rest of Home as a list, or in **At the Event mode** big controls (Map, heart, Directions, What's next; `TabletopControls`); the mode is offered once (`TabletopOfferCard`, `pref.tabletopOffered`) the first time the phone is half-folded while the event is on, and kept in `pref.tabletopAtEvent`. Small maps (`MiniMap`, the place walk map, the flyer's map) draw no system map controls (`.mapControls { }`; a stray Liquid Glass compass was the likeliest "empty glass circle" on Home's outer display); `-AttndDebugRegions YES` now labels every floating glass element (plan / search button, map buttons, status pills, banners, toast, time travel, the mini map's corner icon), so an unlabelled circle is the system's.
-- **Premium Duo screens (`DuoViews.swift`)**: (1) **time-travel map** (regular width): a glass scrubber above the pin card; dragging lights the pins of what's on then (accent) and dims the rest (grey), the Now playing strip follows the time, it snaps to set starts with a selection haptic, "Now" resets; (2) **linked panes**: in the map's schedule pane a set is a button (not a push): the map flies to its stage, the stage becomes the selected pin (card + walking route) and the row is highlighted; a pin tapped on the map scrolls the pane to that place's next set (the places pane highlights and scrolls to the pin's row); hearts are one state; (3) **tabletop At the Event mode** (above); (4) **planning board**: My plan's second pane unfolded is "Your Day" (the plan's timeline with its walking route, else My schedule's day) plus "Coming Up" sets to drag onto the board or add with + (→ `AssistantController.addToPlan`: the usual proposal card in the chat, Apply / Undo; applied, the day and route redraw), with a "Last Answer" segment for the newest component; (5) **drag between panes**: schedule rows, item / place cards, the board's sets and the places pane's rows are draggable (`DragPayload` strings); drop on the map → it shows where; on Home's Up Next in My Schedule → added with the Undo toast; on the board → a plan proposal; (6) **stage vs stage**: the Schedule tab's detail column, before anything is selected, shows two stages' line-ups side by side (each switchable; the stage that clashes most is picked; clashing sets marked; tap → the detail, hearts inline); (7) **flyer + map**: the Flyer tab unfolded and wider than tall puts the flyer on the leading half and a map on the trailing one, with chips for the places the flyer names (on-device text recognition of the cached flyer image; every place when none or a PDF) that fly the map there, Details → the place. Polish: the pane / map slide in and out on fold (no animation with Reduce Motion); on the vertical Dynamic Island the compact trailing clock is rounded, bold and tabular and urgent is one bold symbol. Checked against Apple's "Preparing your app for iPhone Duo" and HIG "Designing for iPhone Duo": `ArrangementView` isn't used where a view must keep its identity across postures (the Map, the Flyer); custom fold handling reads `reservedRegions(.division)`; nothing overrides the system bars. Drag and drop uses `draggable(_)` and iOS 26's `dropDestination(for:isEnabled:action)` with its `DropSession` (`payloadDrop` in `DuoViews.swift`, the `action:isTargeted:` variant is deprecated in the 27.3 SDK), `String` payloads; the targeted highlight comes from `onDropSessionUpdated` (iOS 27.0+, iOS 26 drops work without it). Unseen on hardware.
-- ** (Duo simulator, unfolded landscape)**: Home's two columns get explicit widths ( a `PanePair`: two independent scroll views, header / urgent / countdown / now-next leading the first) and every section stays in its column (`carouselContained`: carousels — `CarouselRow`, used by `CardCarousel`, Up Next in My Schedule and `Gallery` — size cards from their own measured width and clip to the column; `containerRelativeFrame` had sized them from the whole scroll view, so Up Next ran across the fold); the map's schedule / Now & Next pane is a plain full-width list with a compact header row (title3 title, the filter inline; no navigation bar; `ScheduleChrome`); the time-travel scrubber is docked at the map's bottom edge beside the button column, above Apple Maps' legal label (`MapOverlayMetrics.legalClearance`), one compact row across the map pane (`TimeTravelDock`), collapsed to a **Time** chip while a place card shows or the map is short; a category / My Schedule chip refits the camera to the pins left (`MapRegionMath.filterRegion`: one pin at street level, several fitted with padding), clearing it fits every pin.
-- Apple's docs pages are a JavaScript shell; read their text from the JSON mirror: `https://developer.apple.com/documentation/<path>` → `https://developer.apple.com/tutorials/data/documentation/<path>.json` (HIG: `/design/human-interface-guidelines/<page>` → `/tutorials/data/design/human-interface-guidelines/<page>.json`); the text is in `primaryContentSections` (e.g. `documentation/technologyoverviews/preparing-your-app-for-iphone-duo`).
-- Manual test matrix: `docs/checklists/iphone-duo.md`.
+- New-SDK symbols live in `PanePair.swift` / `FoldableLayout.swift` (+ the widget's island width) behind
+  `#available(iOS 27.1, *)` (27.0 for a few); the app always builds with the 27.2 SDK, so there is no SDK compile
+  flag.
+
+## How iOS builds the shared rules
+
+- **PanePair** (`PanePair.swift`): SwiftUI's `ArrangementView` with `.split.axes(…)` on iOS 27.1+ (the system places
+  the panes, splits them on the fold, and shows the primary alone where Apple's rules say so, e.g. a closed Duo in
+  landscape); on iOS 26 (no Duo) a plain `HStackLayout` / `VStackLayout` with the same rule. `axes` = where the panes
+  may sit side by side (`.horizontal` = only when wider than tall), `primaryRatio` = the primary's share
+  (`splitArrangementLayoutRatio`). `PanePairRule.isSplit(wanted:axes:size:)` writes the system's rule down so the
+  primary knows whether it is alone (test `testPanePairSplitsAlongItsAxes`). Used by:
+  - the **Map** (`MapTab` in `MapArrangement.swift`): `showsSecondary` on regular width (or the `map-pane` store
+    screenshot) unless `secondary_pane` is `none`, both axes; the pane is `SecondaryPaneView` in its own
+    `NavigationStack`; it slides in and out (no animation with Reduce Motion);
+  - **Home** (`HomeScreen` in `ScreenLayoutViews.swift`): regular width, `.horizontal`;
+  - **My plan** (`PlanPageHost` in `AssistantView.swift`): regular width, `.horizontal`, `primaryRatio` 0.4; the
+    secondary is `LastComponentPane` (the planning board, below); the composer, chips and working line sit in the
+    chat column's bottom safe-area inset.
+  - Places and Schedule keep `NavigationSplitView` (it adapts by itself; `ArrangementView` never goes inside it, a
+    `List` or a `ScrollView`).
+- **Reserved regions** (`FoldableLayout.swift`): `ReservedRegionReader.rects` / `folds` read
+  `GeometryProxy.reservedRegions(kind:)` per kind (`.division` = the fold, active only while partly folded;
+  `.occlusion` = camera housings; no "all" kind; frames include margins; read during layout, never cached).
+  `FoldPosture.of(container:folds:)` (`DisplayLogic.swift`, test `DisplayLogicTests.testFoldPosture`) takes the
+  `.division` rects. `ReservedRegionAvoiding` lays floating overlays (the plan / search button, map buttons, status
+  pills, tab banners, the Undo toast) inside the part clear of both kinds, through `ReservedRegionLayout.insets`
+  (`DisplayLogic.swift`, tests `DisplayLogicTests.testInsets_*`): a vertical strip confines overlays to one side
+  (trailing when it is ≥ 280 pt wide or the wider side), a strip along the top or bottom edge pushes them below /
+  above it, a horizontal strip across the middle is left alone. The regions are read by `ReservedRegionProbe`, an
+  always-equal `EquatableView` in the background that re-runs only on geometry changes. The chat doesn't use it (its
+  composer is a system inset and the arrangement splits on the fold).
+- **Detail columns**: `ScheduleItemDetailView` (`ScheduleView.swift`; two `List`s, 32 pt apart, both from the same
+  top) and `LocationDetailView` (`LocationsView.swift`; one scroll view, two `VStack` columns 48 pt apart under the
+  hero) call `DetailColumns.split` with their own width (`onGeometryChange`); otherwise one column, `maxWidth` 680
+  from 700 pt. No title text in the bar (the header card shows it; the title stays for Back / VoiceOver).
+- **Home**: `HomeScreen.columns` puts `leadingFirst` (header, urgent, countdown, now_next) plus `HomeColumns.split`'s
+  leading list in the primary, the trailing list in the secondary; two `ScrollView`s with `.scrollPosition(id:
+  $topSection, anchor: .top)` on the first (`scrollTargetLayout`), so the top section survives fold / unfold /
+  tabletop. `carouselContained` makes carousels (`CarouselRow`, used by `CardCarousel`, Up Next in My Schedule and
+  `Gallery`) size cards from their own measured width and clip to the column.
+- **Tabletop**: `HomeScreen` reads `FoldPosture.of` from the `.division` regions; `TabletopGlanceView`
+  (`DuoViews.swift`) is clipped to `foldMinY`, a spacer covers the fold, and the bottom half is the list (or At the
+  Event mode, below). The glance carries Options' gear when Home is the Options tab. Next's countdown is
+  `Text(timerInterval:)`.
+- **Undo toast**: `HeartButton` (`GlanceViews.swift`) records its window x in `AppState.lastTouchX`; the toast
+  (`UndoToast.touchX`) is drawn by `UndoToastOverlay` (`ScreenLayoutViews.swift`) inside `UndoToastPane.span`, the
+  fold being the reported `.division` and `windowMidX` the middle of a flat-open portrait inner display; it sits just
+  above the floating button row (no phantom tab bar on the Duo), Undo in the event tint.
+- **The Map tab**: no navigation bar (the map runs under the status bar and, unfolded, to the fold / pane edge;
+  overlays keep to the safe area). Folded, its buttons (whole event, my location) and My plan / search are one row in
+  the bottom-leading corner, away from the vertical tab bar and the camera island; on regular width they are a small
+  vertical group at the map's trailing edge by the tab rail. The map is always the same view (one `MKMapView`); its
+  selection, chips and time travel live in `MapUIState` (owned by `MapTab`); the camera comes back from
+  `AppState.lastMapRegion` when a new map has no region (never the world camera). The schedule / Now & Next pane is a
+  plain full-width list with a compact header row (title3 title, the filter inline, no navigation bar;
+  `ScheduleChrome`). A category / My Schedule chip refits the camera to the pins left (`MapRegionMath.filterRegion`:
+  one pin at street level, several fitted with padding); clearing it fits every pin.
+- **Continuity**: Schedule / Places rely on `NavigationSplitView` keeping its sidebar list across collapse; the chat
+  anchors to the bottom; sheets, pushed stacks, composer text and search text are app or controller state.
+- Small maps (`MiniMap`, the place walk map, the flyer's map) draw no system map controls (`.mapControls { }`), so no
+  stray Liquid Glass compass shows as an empty circle.
+
+## iOS-only Duo screens (`DuoViews.swift`, rules in `DuoFeatures.swift`)
+
+Pure rules and their tests are in `DuoFeaturesTests`.
+
+1. **Time-travel map** (regular width, `TimeTravel`): a scrubber from now to the last end; dragging lights the pins
+   of what's on then (accent) and dims the rest (grey); the Now playing strip follows the time; it snaps to set starts
+   within 10 min with a selection haptic, reads "Now" within 1 min of now (else "Sat 7:30 PM" in the event's zone),
+   and "Now" resets it. Docked at the map's bottom edge beside the button column, above Apple Maps' legal label
+   (`MapOverlayMetrics.legalClearance`, 30 pt), one compact row across the map pane (`TimeTravelDock`), collapsed to
+   a **Time** chip while a place card shows or the map is short.
+2. **Linked panes, the schedule side** (`LinkedPanes.nextItem`): in the map's schedule pane a set is a button (not a
+   push): the map flies to its stage, the stage becomes the selected pin and the row is highlighted; a pin tapped on
+   the map scrolls the pane to that place's set on now or next (else its last); the places pane highlights and
+   scrolls to the pin's row; hearts are one state.
+3. **Tabletop At the Event mode**: the bottom half becomes big controls (Map, heart, Directions, What's next;
+   `TabletopControls`). It is offered once (`TabletopOfferCard`, `pref.tabletopOffered`) the first time the phone is
+   half-folded while the event is live (`TabletopGlance.isLive` / `shouldOffer`), and the choice is kept in
+   `pref.tabletopAtEvent`; in the mode the glance's type is larger.
+4. **Planning board**: My plan's second pane unfolded is "Your Day" (the plan's timeline with its walking route,
+   else My schedule's day) plus "Coming Up" sets to drag onto the board or add with + (→
+   `AssistantController.addToPlan`: the usual proposal card in the chat, Apply / Undo; applied, the day and route
+   redraw), with a "Last Answer" segment for the newest component.
+5. **Drag between panes** (`DragPayload`: `"attnd:item:12"` / `"attnd:place:5"` strings): schedule rows, item /
+   place cards, the board's sets and the places pane's rows are draggable; drop on the map → it shows where; on Home's
+   Up Next in My Schedule → added with the Undo toast; on the board → a plan proposal. `draggable(_)` and iOS 26's
+   `dropDestination(for:isEnabled:action)` with its `DropSession` (`payloadDrop`; the `action:isTargeted:` variant
+   is deprecated in the 27.3 SDK); the targeted highlight comes from `onDropSessionUpdated` (iOS 27.0+; iOS 26 drops
+   work without it).
+6. **Stage vs stage** (`StageCompare`): the Schedule tab's detail column, before anything is selected, shows two
+   stages' line-ups side by side (each switchable; the stages with timed sets, busiest first; the second is the one
+   whose upcoming sets clash most with the first, ties by order; clashing sets marked; tap → the detail, hearts
+   inline).
+7. **Flyer + map** (`FlyerView.swift`, `FlyerPlaces`): the Flyer tab unfolded and wider than tall puts the flyer on
+   the leading half and a map on the trailing one, with chips for the places the flyer names (on-device text
+   recognition of the cached flyer image; a place matches when its whole name of ≥ 4 characters appears word for
+   word, accents and case folded; every place when none match or for a PDF) that fly the map there; Details → the
+   place. A `PanePair` (`.horizontal`) with the flyer as the primary, so the flyer keeps its identity.
+
+## Audit and debugging
+
+- Debug / Dev builds draw the reserved regions (fold red, cameras orange) and every floating glass element's frame,
+  labelled (plan / search button, map buttons, status pills, banners, toast, time travel, the mini map's corner icon)
+  with `-AttndDebugRegions YES` (`ReservedRegionDebugOverlay`, `debugFloatingFrame`), so an unlabelled circle is the
+  system's. Never in Release.
+- The manual **Duo screenshots** workflow (`duo-screenshots.yml` → `scripts/ci/duo_audit.sh`, a Debug build in its
+  normal mode with `-AttndAudit <home|schedule|map|locations|place|chat>`, `AppState.launchForAudit`) captures folded
+  / unfolded / unfolded-wide / tabletop with a black-capture check (artifact `duo-audit`; manual workflows need the
+  file on `main`). `FoldableLayout.swift` has previews for the outer, inner and inner-landscape displays.
+- Unseen on hardware: the layouts are checked in the simulator only.
+
+## Differences from the shared rules
+
+- **Split rule**: `ArrangementView` decides, by size class and the container's aspect: Home and My plan split only
+  on regular width when wider than tall (`.horizontal`; a tall inner display shows one pane, as Apple's guidance
+  prefers for reading columns); the Map splits on regular width either way (beside or below). Android's scaffold
+  splits by window width instead.
+- **The fold exists only while partly folded** (`.division` is active then), so a horizontal fold is always tabletop;
+  a flat-open inner display has no fold, which is why the Undo toast uses the window's middle there.
+- **At the Event mode, its offer and the screens above** are iOS-only.

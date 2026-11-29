@@ -66,7 +66,7 @@ committing (CI runs it too).
 Read before working on:
 
 <!-- generated:read-before -->
-- `docs/api-notes.md`: decoding a new bundle field or changing how the app reacts to one
+- `docs/api-notes.md`: decoding a new bundle field or changing how the app reacts to one, or changing layouts, Home, tabs, the theme or status pills
 - `docs/architecture.md`: changing app state, launch / join / refresh flow, offline storage, the device id or usage counts
 - `docs/ci.md`: changing CI, signing, archive or upload
 - `docs/files.md`: looking for where something lives, or adding / renaming a Swift file

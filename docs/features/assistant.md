@@ -1,6 +1,6 @@
 ---
 kind: reference
-summary: Memory, router grammar, the Foundation Models path and tools, the chat, sequences, components, scrolling; the one component catalogue.
+summary: How iOS implements Ask Attnd: the types and files, the Foundation Models session and tools, the chat view, storage keys, components, tests, and where iOS differs.
 read-when: changing the assistant, the chat, its tools or components
 owns:
   - "Attnd/Assistant*.swift"
@@ -23,22 +23,121 @@ owns:
 shared:
   - shared/assistant.md
   - shared/my-schedule.md
+  - shared/planner.md
 ---
 # Ask Attnd (iOS)
 
-## Assistant architecture (iOS, only with Apple Intelligence)
+The rules (actions, blocks, the catalogue, the router, memory, the model's tools and budget, proposals, plan edits, live
+help, why-not, sharing, the chat, logging, the shared tests):
+[`../Attnd-Web/docs/shared/assistant.md`](../../../Attnd-Web/docs/shared/assistant.md). The one list and the Undo
+history: [`../Attnd-Web/docs/shared/my-schedule.md`](../../../Attnd-Web/docs/shared/my-schedule.md); planner rules:
+[`../Attnd-Web/docs/shared/planner.md`](../../../Attnd-Web/docs/shared/planner.md). This doc is how iOS does it.
 
-- **Memory** (`ConversationContext`, stored with `AssistantConversation` as `{"turns":[…],"memory":{…}}`, the old array still read): each answer records the entities it showed, the focus (an action's target, else the first shown) and the last action; the router resolves "it / that / this one / there / here", "them / both", "the first / second / last / option 3", "the taco place" against it before its other rules.
-- **Router** (`AssistantRouter.scheduleCommand`, before the plan rules; intent `.schedule`): add / put / save / book <x> (to my schedule | plan | itinerary | agenda | day) (at <time>); remove / drop / cancel / skip <x>; move <x> to <time> (places; items have the organizer's time); remind me <n> min before <x> / don't remind me about <x>; what's on my schedule (<day>); show <x> on the map; directions (to) <x>; find <x> (meal words → food). Clashes ask "That overlaps X at 7:00 PM. Replace it or keep both?" (chips `schedule_add` with `replace` / without); a place without a time is saved at once ("Saved Taco Row to your schedule.", chips "Pick a time: 7:15 PM" → `schedule_move`); ambiguous names → "Which one do you mean?"; small typos through the search. `like` / `unlike` are now add / remove. **App settings** (router only, always a confirm chip first): `location` ("show / hide my location"), `leave` ("leave this event"; Android's `leave_event` stays never-available to the model) and `switch_server` ("switch to the dev server", TestFlight / Xcode installs only, `ServerSwitch.isSwitchable`); notifications / Lock Screen / reminders were already there. **Share my schedule**: "share my schedule" and the My Schedule section's **Share** (QR) button → `ShareCard` with an API-015 `/p/` link of My schedule's items in time order (`AssistantController.shareLink("schedule")`). `RouterContext.mine` = My schedule ∪ likes ∪ planned items. New actions: `schedule_add` (target, time, minutes, replace), `schedule_remove`, `schedule_move`, `schedule_reminder`, read `my_schedule`; add / remove are undoable.
-- **Model path** (`EventAssistant.assistantTurn`): one `LanguageModelSession` per conversation (`AssistantSessionStore`: kept across turns, rebuilt for another event, when the next prompt wouldn't fit, or after `exceededContextWindowSize` once). **Token budget** (`TokenBudget`: 4096 window, 1,300 instructions + tool schemas, 600 reply, estimate = characters ÷ 3.5): `AssistantModel.budget` trims the oldest turns, then retrieved items, then the facts (logged, never silent). Tools: reads `find`, `event_info`, `my_schedule`, `now_next`; writes `add_to_schedule`, `remove_from_schedule`, `move_entry`, `set_reminder`, `plan_day` (validated by `ActionRegistry.check`; a bad call gets "Error: …" back and may retry, two errors stop that tool; run after the turn through the ActionDispatcher with Undo / confirm); `show` (any chat component: cards, carousel, list, map, timeline, now_next, countdown, gallery, menu, performers, hours, faq, amenities, getting_there, accessibility, policies, weather_plan, my_schedule, whats_on, places, updates, urgent, website, flyer). The model writes the answer text only (`AssistantModel.assemble`); no block JSON (the old `parse` / `resolve` stay, tested, unused by the app). Any failure → the router answers (logged).
-- **Ask Attnd is one continuous chat** (the floating button and the chat were "My plan" until the one-list change, icon `sparkles`) (`AssistantView.swift`: `PlanChatView`, it replaces the plan page and the dock): typing does nothing until Return (no live results, no "Nothing matches"); the message is a right bubble, then a thin **working line** (`AssistantController.stage`: "Searching…", "Adding Taco Row…", from the router's intent / action or the model's tool calls) that becomes the turn's done line ("✓ Added Taco Row", `Turn.status`) with the answer: text + components (`ComponentView`) inline and interactive; **follow-up chips** (the last turn's chips) above the composer; a pending change to My schedule is a **card** with Apply per option and Cancel, then the Undo card; new bubbles slide in (reduced motion: fade). History per event, ≤ 40 turns (`ChatTranscript`, `pref.assistantTranscript.<id>`, block JSON; kept after leaving). No description text at the top; before anything is asked the chat shows **Your Day** (`my_day`: My schedule's day timeline with walks (the derived plan)). Regular width: the chat column and the last shown component large beside it (`PlanArrangement`: `ArrangementView` `.split.axes(.horizontal)` at the top of the cover, split on the fold; taller than wide → the chat alone). The old plan page, dock and day summaries were deleted with their tests. Only with Apple Intelligence; screenshot mode unchanged.
-- **Sequences** ("Let's do music, food, then more music", "tacos then a band", "morning music, lunch, drinks"; `PlanProposals.sequenceSteps` / `sequence`, before the router): one proposal card (Apply / Undo) with the steps filled in order — a live-music item on now or next (later ones after the previous step), the food / drinks place nearest the previous step at the next quarter hour (+ 5 min walk) for 45 min (lunch / dinner break) — added to the plan, so My schedule follows.
-- **Components always**: the model's instructions require `show` for every item or place an answer names; as a safety net `AssistantModel.assemble` attaches a card (one) or carousel (2–8) for the entities the text names when the model showed none (`namedEntities`: whole-word normalised names, longer names first, one-word names only capitalised, generic words never), remembered in `ConversationContext` so "add it" works.
-- **Components over text**: with components shown the answer is one short sentence (`AssistantModel.answerText`: first sentence, a list after "…: " cut), entity ids ("(s998)", "[l3]", bare "u9") are always stripped, end filler ("Anything else?", "Let me know if…") dropped; the instructions say the same. **No token streaming**: the working line (`ThinkingRing`: a small angular-gradient ring in the event tint, ~1 s a turn; Reduce Motion: still, gently pulsing; the stage text cross-fades) shows until the turn is done, then text + components appear at once. Done lines are human (`AssistantFlow.doneLine`: "Added Taco Row", "Found 4 results"; none for show-only or reading turns).
-- **Chat scrolling**: the composer and chips are the scroll view's bottom `safeAreaInset`; `defaultScrollAnchor(.bottom)` for the initial offset and size changes; **no wrapper** around the chat (a `ReservedRegionAvoiding` / GeometryReader wrapper put the composer under the keyboard in): the system keeps the inset above the keyboard and the home indicator. Sending scrolls to the bottom (animated) and so does the answer, unless the person scrolled up since (`followsBottom` from `onScrollGeometryChange` / `onScrollPhaseChange`); a keyboard / chips height change re-anchors to the bottom while following.
-- **Home**: no navigation bar on Home's root (`.toolbar(.hidden, for: .navigationBar)`; pushed details keep theirs with Back); when Home is the Options tab, Options is a gear on the header row. Carousels (`CardCarousel`, Home's Up Next) use a plain `HStack` sized to the tallest card (a `LazyHStack` let a taller card overflow onto the next section). About sections show the description and `context.about` once (`AboutText.merged`). Options → About & Support: Copy Support Info always visible, the details in a collapsed disclosure.
-- **Other languages** go to the model (`AssistantFlow.looksForeign`: no common English word, plus accents / ¿¡ / common Spanish, French, German, Italian, Portuguese words).
+## Where it lives
 
-## One component catalogue (iOS)
+| Rule | Type / file |
+|---|---|
+| Registry, check, dispatcher | `ActionName`, `ActionRegistry`, `ActionDispatcher`, `ActionExecutor` (`AssistantActions.swift`; the executor is `AssistantController`) |
+| Blocks, block JSON, validator | `AssistantBlock`, `BlockJSON`, `BlockValidator` (`AssistantBlockModel.swift`, `AssistantJSON.swift`) |
+| Component catalogue | `ComponentCatalogue` (`Component.swift`); renderer `ComponentView` (`AssistantBlockView.swift`), screen components through `ScreenComponentView` (`ScreenLayoutViews.swift`); cards and blocks in `Components/AssistantCards.swift`, `Components/AssistantBlocks.swift` |
+| Router | `AssistantRouter.route`, `scheduleCommand`, `resolve`, `searchBlocks` (`AssistantRouter.swift`); search helpers `AssistantSearch.swift` |
+| Paths, done lines, transcript | `AssistantFlow` (`path`, `looksForeign`, `doneLine`), `ChatTranscript`, `SharedPlans`, `LiveHintRules` (`AssistantFlow.swift`) |
+| Memory | `ConversationContext` (`ConversationContext.swift`), stored in `AssistantConversation` (`AssistantModel.swift`) |
+| Model prompt, budget, assembly | `AssistantModel.toolPrompt` / `budget` / `assemble` / `answerText` / `namedEntities` / `showBlock` / `toolAction`, `TokenBudget` (`AssistantModel.swift`) |
+| Model session and tools | `EventAssistant.assistantTurn`, `AssistantSessionStore` (`EventAssistant.swift`) |
+| Proposals, replies, swap, sequence | `PlanProposal`, `PlanPreview`, `ProposalReply`, `PlanProposals` (`PlanProposal.swift`); inline "Add to plan" / "Plan around this" and the button's peek: `PlanDock` (`PlanDock.swift`) |
+| Plan ops, diff, versions | `PlanOp`, `PlanDiff`, `PlanVersionKind`, `PlanOpJSON` (`PlanEditing.swift`) |
+| Day routes | `DayRoutes`, `LegRoute` (`DayRoute.swift`); `DayRouteProvider` (`DayRouteProvider.swift`) |
+| Live help | `LiveAssist` (`LiveAssist.swift`) |
+| Why not | `WhyNot` (`WhyNot.swift`) |
+| Share codec, group plans | `PlanShare`, `GroupPlan` (`PlanShare.swift`); links, QR and the share card: `SharedPlanLink`, `PendingSharedPlan`, `ShareCard` (`Components/ShareCard.swift`) |
+| Controller | `AssistantController` (`AssistantController.swift`), owned by `AppState` (`appState.assistant`) |
+| Chat UI | `PlanPageHost`, `PlanChatView`, `FloatingPlanButton` (`AssistantView.swift`) |
 
-`Component.swift`: the 19 chat block types and the API-024 section types are one catalogue (type, screens allowed with needs / parts, chat allowed, subject kind). `SectionCatalogue.types` is built from it; `SectionCatalogue.version` is **2** (`my_schedule` on Home; attnd-web's catalogue still has version 1 and `plan_today` / `liked`, which map across). A screen type in a chat answer is the block `.component(Component)` (JSON `{"type":"menu","ids":["l6"]}`; unknown types dropped, `BlockValidator` keeps it only when its data is there). `ComponentView` (AssistantBlockView.swift) is the one renderer: chat blocks, and screen components through `ScreenComponentView` (ScreenLayoutViews.swift) in the Home tab's style (the Home look is the reference), so chat answers can show a place's menu, an item's performers, the FAQ, getting there, amenities, now / next, My schedule…
+## Who gets it
+
+`AppState.hasAssistant`: only with Apple Intelligence's on-device model. Without it (and in screenshot mode) the
+floating search button and search sheet. The App Clip is the same app and gets the same assistant.
+
+## The model path: Foundation Models with native tool calling
+
+- `EventAssistant.assistantTurn` runs one turn on the conversation's `LanguageModelSession`, kept across turns by
+  `AssistantSessionStore` (one session at a time). A new session starts for another event, when the next prompt wouldn't
+  fit (`TokenBudget.fits(used:prompt:)` with the session's estimated `used` tokens), when a kept session's prompt had to
+  be trimmed, after a failed or cancelled turn, and after `exceededContextWindowSize` (logged as `assistant.error`
+  `kind: context_window`; the turn is retried once in a new session at half the fresh budget).
+- A fresh session's prompt gets `TokenBudget.freshPrompt` (window − fixed − reply) with EVENT INFO and CONVERSATION; a
+  kept session's prompt has neither (its transcript holds the turns) and gets what is left of the window.
+- The ten tools are Foundation Models `Tool`s with `@Generable` arguments; the tool hub records calls, writes, shown
+  components and errors per tool (two errors stop that tool). There is no cap on the number of calls beyond the model's
+  own. `GenerationOptions.temperature` 0.2.
+- The response streams (`stream`) only so the working line can follow the tool calls; the text and components appear
+  together when the turn is done (`ThinkingRing`: a small angular-gradient ring in the event tint, about 1 s a turn;
+  Reduce Motion: still, gently pulsing; the stage text cross-fades).
+- An empty or failed turn → `AssistantRouter.route` answers (`assistant.error` `kind: turn`, `assistant.turn`
+  `fallback: true`). The model's first plan write becomes a proposal (`PlanProposals.from(actions:)`).
+- Plan preferences for `plan_day` / `plan_make` are a separate structured-output call (`PlanPreferencesReply`,
+  temperature 0, validated by `PlanRequest.validate`).
+
+## The chat
+
+- **Button**: the floating Liquid Glass **Ask Attnd** capsule (`FloatingPlanButton`, `sparkles`, bottom-trailing on
+  every tab) with a peek of what is next ("Next: Juniper Lane · 11:00 AM · Main Stage", `PlanDock.summaryLine`; none
+  without a plan). It opens a full-screen cover with its own navigation stack (`AssistantController.pagePath`: cards
+  push the item's normal detail; Back returns) and Close.
+- **`PlanChatView`**: Your Day (`ComponentView(component: Component(type: "my_day"))`) until the first turn; turns slide
+  in (Reduce Motion: fade); the working line (`AssistantController.stage`, "Thinking…" then the router's or tools'
+  stage) and done line (`Turn.status`, shown as "✓ Added Taco Row"); no follow-up chips before the first turn.
+- **Scrolling**: the composer and chips are the scroll view's bottom `safeAreaInset`; `defaultScrollAnchor(.bottom)`
+  for the initial offset and size changes; no wrapper around the chat (a `ReservedRegionAvoiding` / GeometryReader
+  wrapper put the composer under the keyboard), so the system keeps the inset above the keyboard and the home
+  indicator. `followsBottom` (from `onScrollGeometryChange` / `onScrollPhaseChange`) decides whether answers and
+  keyboard / chips height changes re-anchor to the bottom; sending always scrolls (animated).
+- **Wide windows** (`PlanPageHost`: `PanePair(showsSecondary: horizontalSizeClass == .regular, axes: .horizontal,
+  primaryRatio: 0.4)`, split on the fold, at the top of the cover only): the chat (`PlanChatStack`) and the last shown
+  component large beside it (`LastComponentPane`, titled "My Schedule"); a tall inner display shows the chat alone.
+  All state is the controller's, so folding mid-conversation keeps it.
+- **Share my schedule**: the My Schedule section's **Share** (QR) button and "share my schedule" →
+  `ShareCard` with `AssistantController.shareLink("schedule")`.
+
+## Storage
+
+- Chat: `ChatTranscript` in `pref.assistantTranscript.<id>` (≤ 40 turns, block JSON).
+- Model conversation: `AssistantConversation` (with `ConversationContext`) in `pref.assistantConversation.<id>`
+  (`PlanStore.swift`).
+- Shared plans received (≤ 10, `SharedPlans.encode`: one line of comma-separated ids each) and My schedule's Undo history
+  (`ScheduleHistory`, ≤ 20) with the personal state; see [`docs/storage.md`](../storage.md).
+
+## Home bits that ship with the chat
+
+No navigation bar on Home's root (`.toolbar(.hidden, for: .navigationBar)`; pushed details keep theirs with Back); when
+Home is the Options tab, Options is a gear on the header row. Carousels (`CardCarousel`, Home's Up Next) use a plain
+`HStack` sized to the tallest card (a `LazyHStack` let a taller card overflow onto the next section). About sections show
+the description and `context.about` once (`AboutText.merged`). Options → About & Support: Copy Support Info always
+visible, the details in a collapsed disclosure.
+
+## Tests
+
+`AssistantRouterTests`, `AssistantBlocksTests`, `AssistantExtrasTests`, `AssistantFlowTests`,
+`ConversationContextTests`, `ComponentTests`, `PlanEditingTests`, `PlanProposalTests`, `PlanDockTests` (inline actions,
+the peek), all on `AssistantFixture` (`AssistantFixture.swift`, over `PlannerFixture.swift`). The eval:
+`AssistantEval.swift` (runner, grader), `AssistantEvalData.swift`, `AssistantEvalTests` (catalogue check and the
+critical questions in every run; the full router run with `ATTND_ASSISTANT_EVAL=router`, also in
+`scripts/linux_harness.sh`) and `AssistantEvalModelTests` (on a device with Apple Intelligence);
+`scripts/assistant_eval/` copies the shared catalogue and bundle. See [`docs/testing.md`](../testing.md).
+
+## Differences from the shared rules
+
+- **Session and native tools** instead of Android's JSON protocol: the model keeps its own transcript, so kept-session
+  prompts carry no CONVERSATION or EVENT INFO, and the call count is the model's (Android caps at 4). Why: Foundation
+  Models has sessions and tool calling; ML Kit doesn't.
+- **No live hints in the chat**: `LiveHintRules` runs in `AssistantController.live` (auto check-off, the
+  `live.running_late` log) but no view shows running late, gap fillers or skipped chips in the chat; running late
+  reaches the attendee as the Live Activity's Leave now (`LiveFollowController`). Why: they lived in the plan page's
+  timeline, removed with it; the chat has no place for them yet.
+- **No follow-up chips before the first turn** (Android shows the event's plan request examples).
+- **Share links also on dev**: `PlanShare.linkHosts` reads attnd.app, www.attnd.app and dev.attnd.app, and links are
+  built for the server in use (`ServerSwitch.linkHost`). Why: dev events link to the dev server.
+- **`ProposalReply`** also takes "y", "n", "not now", "keep it" and number words ("option two"); an out-of-range
+  option is not a reply (Android answers "There are only N options." and keeps the proposal).
+- **The QR code** is Core Image (`CIFilter.qrCodeGenerator`).

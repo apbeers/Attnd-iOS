@@ -12,13 +12,116 @@ shared:
 ---
 # Search and Ask Attnd entry
 
-## Search and the plan page
+The rules (matching, weights, time words, ranking, rows, the My Schedule list, jumps, usage) are shared with
+Android: [`../Attnd-Web/docs/shared/search.md`](../../../Attnd-Web/docs/shared/search.md). iOS is their reference
+implementation. This doc says how iOS builds them.
 
-Everything here is local: it reads the bundle already on the device, works offline, and sends no query anywhere (no server or API change). Siri, Shortcuts, Spotlight and on-screen awareness are gone (removed: App Intents can't run in an App Clip, and the app and the clip are the same); only the Live Activity's buttons are App Intents.
+Siri, Shortcuts, Spotlight and on-screen awareness don't exist (App Intents can't run in an App Clip, and the app
+and the clip are the same); only the Live Activity's buttons are App Intents.
 
-- **iOS diverges from the shared plan tab spec** (Android keeps its My plan + Explore tabs for now): the tab bar is the event's own tabs again and the plan is a full page from a floating button, not a tab (planner_view_spec, attnd-web `docs/archive/planner-view-spec.md`). The router / blocks / actions / proposals / undo rules stay shared.
-- **Who sees it** (planner_view_spec §1): the My plan button, the plan page, the planner and the assistant exist **only when Apple Intelligence's on-device model is available** (one flag: `AppState.hasAssistant` for views (observable) and the static `AppState.modelReady` for everything else; the app and the App Clip alike, never in screenshot mode). `refreshOnDeviceModel` checks `SystemLanguageModel.default.isAvailable` at launch and on every scene activation (a model that finished downloading shows them; one that went away closes the page, `openPlanPage` opens it). Without it: the plain floating search button + search sheet (no AI at all), no plans; "Ask About This" is hidden too. Code inside the plan page, the planner and the assistant can assume the model (no "without the model" branches).
-- **Plan page**: retired; the floating button opens the Ask Attnd chat (see `docs/features/assistant.md`). What the old page did is in `docs/archive/plan-page.md`.
-- **Search button + sheet** (`EventSearchView.swift`): a floating Liquid Glass magnifying-glass button (accessibility label "Search") in the bottom-trailing corner of every tab, above the content and the tab bar (`floatingSearchButton` in `ContentView.swift`: an overlay through `ReservedRegionAvoiding`, plus `safeAreaPadding(.bottom)` of its height so lists scroll clear of it; on the Map tab (no side pane) it is instead the last element of the map's own overlay column, `FloatingTabButton` under the map buttons and the selected-location card, because the map's overlay doesn't receive that extra safe area (they overlapped); with the side pane it floats over the arrangement), opens `EventSearchSheet` (large sheet, own `NavigationStack` on `AppState.searchPath`, Close button). The field is focused with the keyboard up on open: `.searchable(text:isPresented:placement:.navigationBarDrawer(displayMode:.always))` with `isPresented = true` plus `.searchFocused` in a `.task` (retried once after 450 ms); the bottom-bar search field ignores programmatic focus on iOS 26 (FB20068224), so keep the drawer placement. Not focused when a link or notification opened the sheet on an item. Per-tab fields (`SearchableIf`) are pinned to `.navigationBarDrawer` too, so nothing else uses the bottom-trailing corner. One search across schedule items, locations, organizer updates and the event, independent of `display.enable_search` (which only controls the per-tab fields). Logic in `EventSearch.swift` (same spec and test cases as Android, `AttndTests/EventSearchTests.swift`): fold case/diacritics, punctuation/`&`/`-` → spaces; every token must match (exact > prefix > substring > typo at edit distance 1 for 5+ characters); field weights name 3 / tags, location, category, snippet, address, code 2 / descriptions, bodies 1; time words in the **event's** zone (`now`, `next`/`up next`/`soon` = within 2 h, `today`, `tonight` ≥ 17:00, `tomorrow`, weekdays, `3pm`/`3 pm`/`3:30`/`15:00`/`noon` = in progress at that time on an event day or starting within 30 min) filter schedule items, and a query of only time words lists schedule items only; now +8, next +4, ended −1000 (last); ties: schedule, location, update, event, then title. Empty query → suggestions (Happening now, Up next, categories). Rows: kind icon, title with matches in bold, one line of inline info ("Sat 7:30 – 8:30 PM · Main Stage" + Now/Next/Ended; category · snippet; time sent · body; dates · address).
-- **Jumps**: a result pushes its detail on the search sheet's stack (`AppState.searchPath`), so Back returns to the results and hidden tabs work. Links, notification taps, Live Activity links and Show on Map use `AppState.navigate(to:)` / `select(_:)` / `showOnMap`: the item's own tab (Schedule / Places / Map; an open plan page closes first), when visible (closing any sheet; `focusRequest`, consumed by `LocationsTab` / `ScheduleTab` selection, `NotificationsView` scroll + 2 s highlight; the event opens the Options sheet), otherwise the search sheet with the item pushed (`presentedSheet = .search`). Location details have **Show on Map** (toolbar, `AppState.showOnMap`, which also closes the search sheet) when the Map tab is visible; on a detail pushed over the map itself it pops back to the map (`MapNavigation.showOnMap`: the Map tab's stack is `AppState.mapNavigation.path`) and selects the pin, with its card and walking route.
-- **No AI in the search sheet**: the sheet exists only without the model (and in screenshot mode; with the model it only shows items of hidden tabs), so the old "Ask about this event" path (five search tools, cited answers, plan requests from the sheet) is gone. A question that matches nothing as typed shows the results for its keywords (`EventSearch.keywords(fromQuestion)`). With the model, questions go to the plan page's text box (`EventAssistant.assistantTurn`: `lookup` + `eventInfo` tools).
+## Who gets search, who gets Ask Attnd
+
+- One flag: `AppState.hasAssistant` for views (observable) and the static `AppState.modelReady` for everything
+  else, the app and the App Clip alike, never in screenshot mode. `refreshOnDeviceModel` checks
+  `SystemLanguageModel.default.isAvailable` at launch and on every scene activation: a model that finished
+  downloading shows Ask Attnd, one that went away closes its page.
+- With the model the floating button is `FloatingPlanButton` and opens the Ask Attnd page (`openPlanPage`, a
+  full-screen cover; `openSearch` forwards there too). The chat is in [`assistant.md`](assistant.md); questions
+  go to `EventAssistant.assistantTurn`.
+- Without it (or in screenshot mode): `FloatingSearchButton` and the search sheet. Both come from
+  `FloatingTabButton` / `floatingActionButton()` in `ContentView.swift`.
+
+## The floating search button
+
+A Liquid Glass magnifying-glass button (accessibility label "Search", 48 pt, `FloatingSearchButtonMetrics`) in the
+bottom-trailing corner of every tab, above the content and the tab bar: `floatingSearchButton` in `ContentView.swift`
+is an overlay through `ReservedRegionAvoiding`, plus `safeAreaPadding(.bottom)` of its height so lists scroll clear
+of it. On the Map tab without a side pane it is instead the last element of the map's own overlay column
+(`FloatingTabButton` under the map buttons and the selected-location card), because the map's overlay doesn't
+receive the extra safe area and the two overlapped; with the side pane it floats over the arrangement. Per-tab
+search fields (`SearchableIf`, gated by `display.enable_search`) are pinned to `.navigationBarDrawer`, so nothing
+else uses that corner.
+
+## The sheet (`EventSearchView.swift`)
+
+- `EventSearchSheet`: a `.large` sheet with its own `NavigationStack` on `AppState.searchPath` and a Close button
+  (`presentedSheet = .search`). Destinations: `SearchTarget` → `SearchDestinationView` (location / schedule item
+  detail, `NotificationsView(focusId:)`, `EventInfoView`; "No Longer Listed" for a removed item), `Location` (from
+  a schedule item's detail), `HeartedListRoute` → `HeartedListView`.
+- `EventSearchView`: `.searchable(text: $appState.searchText, isPresented:, placement:
+  .navigationBarDrawer(displayMode: .always), prompt: "Schedule, places, updates")` with `isPresented = true` plus
+  `.searchFocused` in a `.task` (retried once after 450 ms while the sheet animates in). The bottom-bar search
+  field ignores programmatic focus on iOS 26 (FB20068224), so keep the drawer placement. `focusesSearchField:
+  false` when a link or notification opened the sheet on an item.
+- Results are recomputed in a `TimelineView(.periodic(by: 60))`, so Now / Next / Ended stay current; at most 100
+  rows. The keyword retry shows under a "Results for “…”" header, and only when the keywords normalise to
+  something other than the query. Nothing found: `ContentUnavailableView.search(text:)`; before the index exists:
+  "Nothing to Search Yet".
+- Empty query: a "Suggestions" section (`EventSearch.suggestions`, SF Symbols `dot.radiowaves.left.and.right`,
+  `clock`, `tag`) with the My Schedule row first (`MyScheduleText.title`, `calendar`, when `appState.hasHearts`)
+  and the footer "Search the schedule, locations, updates and event info. Try “music tonight” or “food 6pm”."
+- The sheet uses `.usesUserLocation(heading: true)` for the rows' distance badges.
+
+## Search logic (`EventSearch.swift`)
+
+- `EventSearchIndex(bundle)` normalises the bundle once; `AppState.searchIndex` holds it, rebuilt in a background
+  `Task` (`searchIndexTask`) whenever a bundle is applied and cleared on leave. `search(_:now:)` scores;
+  `result(for:now:)` builds a row without a query (the My Schedule list, assistant citations).
+- `EventSearch.parse` → `ParsedSearchQuery` (tokens + `SearchTimeFilter` cases `.now`, `.next`, `.today`,
+  `.tonight`, `.tomorrow`, `.weekday(1…7)`, `.clock([minutes])`); `clockMinutes(_:suffix:)` reads clock times
+  (also `3p` / `3a`); `matches(_:_:now:calendar:eventDays:)` applies a filter; every filter in the query must hold.
+  Event days are the event's date range plus every day a schedule item starts on.
+- Constants: `nextWindow` (= `ScheduleTiming.upNextWindow`, 2 h), `clockWindow` 30 min (start inside
+  `[time, time + 30 min)`), `tonightHour` 17, `typoMinimumLength` 5, qualities 4 / 3 / 2 / 1, `nowBoost` 8,
+  `nextBoost` 4, `endedPenalty` 1000. Items without an end use `ScheduleTiming.defaultDuration` (1 h).
+- Normalising: `fold` (case, diacritic and width insensitive), `words`, `normalise`. Highlights are character
+  offsets into the original title (`titleWords` keeps each folded character's source offset; `merged` joins
+  overlaps).
+- Ties sort by `SearchResultKind` raw value, the normalised title, then `SearchTarget.reference` ("s12", "l3",
+  "n1", "e7").
+- `keywords(fromQuestion:)` drops a fixed stop-word list and keeps edge punctuation ("When is the Mariachi?" →
+  "mariachi?"); `looksLikeQuestion` (ends in "?", or starts with a question word and has 3+ words) is for the
+  assistant.
+- The assistant does not use this index: `AssistantSearch.swift` is a 1:1 port of Android's search for the
+  rule-based router (see [`assistant.md`](assistant.md)).
+
+## Rows and the My Schedule list
+
+- `SearchResultRow`: kind icon (`calendar`, `mappin.and.ellipse`, `bell`, `ticket`, tinted), the title with matches
+  `.stronglyEmphasized`, the Now / Next label in the tint and Ended in secondary as a trailing caption, the
+  subtitle on one line, the kind's name ("Schedule", "Location", "Update", "Event") as the accessibility hint.
+  Times come from `EventSearch.dayTimeRange` / `dateRange` (`Date.IntervalFormatStyle` in the event's zone, e.g.
+  "Sat 7:30 – 8:30 PM") and `EventTimeFormat.shortDayTime`.
+- `HeartableResultRow` adds `DistanceBadge` for locations and `HeartButton` for locations and schedule items.
+- `HeartedListView` (`GlanceViews.swift`) lists `EventPersonalState.heartedTargets(in:)` (items by start, then id;
+  places in bundle order) as `HeartableResultRow`s; `savedPlacesOnly` shows only My schedule's saved places (Home's
+  saved-places row, `ScreenLayoutViews.swift`). Empty: "Nothing in Your Schedule".
+
+## Jumps
+
+- A result pushes its detail on `AppState.searchPath`.
+- Links, notification taps, Live Activity links and Show on Map use `AppState.navigate(to:)` / `select(_:)` /
+  `showOnMap`: an open Ask Attnd page closes first (450 ms), then the item's own tab (Schedule / Places / Map) when
+  visible, closing any sheet (`focusRequest`, consumed by `LocationsTab` / `ScheduleTab` selection;
+  `NotificationsView` scrolls and highlights for 2 s; the event opens the Options sheet), otherwise the search
+  sheet with the item pushed. This is how the sheet appears with the model: only for items of hidden tabs.
+- Location details have **Show on Map** (toolbar, `AppState.showOnMap`, which also closes the search sheet) when
+  the Map tab is visible; on a detail pushed over the map itself it pops back to the map (`MapNavigation.showOnMap`;
+  the Map tab's stack is `AppState.mapNavigation.path`) and selects the pin, with its card and walking route.
+
+## Usage
+
+`SearchUsageCounting` (`LocationsView.swift`, `source` "sheet" here, "tab" in `SearchableIf`) counts
+`appState.track(.search)` on submit or after 1.5 s, once per trimmed query, and logs `search.query` with `results`,
+`ms`, `source` and `time_words` (the text only where `LogRedaction` allows). The search sheet has no `tab_view`
+(`EventSheet.search.usageDetail` is nil); see [`docs/architecture.md`](../architecture.md).
+
+## Tests
+
+`AttndTests/EventSearchTests.swift` (`EventSearchTests`): the shared cases, with a fixed `now` of Sat Nov 14, 2026,
+2:00 PM and the "Fall Fest" fixture in America/Chicago; plus `testClockMinutes`, `testEditDistance`,
+`testKeywordsFromQuestion`, `testSearchTargetReferences` and `testPerformerNamesAndGenresAreSearched`.
+
+## Differences from the shared rules
+
+None: iOS is the reference. Android's differences are listed in its doc.

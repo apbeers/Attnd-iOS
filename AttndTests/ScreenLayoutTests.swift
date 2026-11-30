@@ -290,9 +290,14 @@ final class ScreenLayoutTests: XCTestCase {
         display.defaultTab = .home
         XCTAssertEqual(TabLayout.resolve(display, hasFlyer: false).tabs, [.home, .map, .schedule])
         XCTAssertEqual(TabLayout.resolve(display, hasFlyer: false).defaultTab, .home)
-        let shots = TabLayout.resolve(display, hasFlyer: false, screenshotMode: true)
-        XCTAssertEqual(shots.tabs, [.map, .schedule])
-        XCTAssertEqual(shots.defaultTab, .map)
+        // Screenshot mode (Nov 30, 2026): the same tabs, Home included, opened on the screen's tab.
+        let shots = TabLayout.resolve(display, hasFlyer: false).opening(.schedule)
+        XCTAssertEqual(shots.tabs, [.home, .map, .schedule])
+        XCTAssertEqual(shots.defaultTab, .schedule)
+        XCTAssertEqual(TabLayout.resolve(display, hasFlyer: false).opening(.flyer).defaultTab, .home, "not a tab: Home")
+        let base = TabLayout.resolve(display, hasFlyer: false, withHome: false)
+        XCTAssertEqual(base.tabs, [.map, .schedule])
+        XCTAssertEqual(base.defaultTab, .map)
         XCTAssertEqual(EventTab.home.systemImage, "house")
     }
 

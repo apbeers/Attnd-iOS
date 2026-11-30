@@ -144,7 +144,16 @@
             "AttndWidgets/compile-sources",
             "AttndClipWidgets/compile-sources",
           ],
+        }, {
+          "path": "LiveActivityViews.swift",
+          "target-membership": [
+            "Attnd/compile-sources",
+            "AttndAppClip/compile-sources",
+            "AttndWidgets/compile-sources",
+            "AttndClipWidgets/compile-sources",
+          ],
         },
+        { "path": "LiveActivityScreenshotView.swift", "target-membership": [ "Attnd/compile-sources", "AttndAppClip/compile-sources" ] },
         {
           "kind": "group",
           "path": "Components",

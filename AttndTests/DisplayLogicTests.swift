@@ -463,4 +463,43 @@ final class DisplayLogicTests: XCTestCase {
         XCTAssertTrue(SwipeDismissRule.dismisses(translation: -5, predicted: -90, height: 60), "a fast flick")
         XCTAssertFalse(SwipeDismissRule.dismisses(translation: 20, predicted: 40, height: 60))
     }
+
+    // MARK: Screenshot mode
+
+    func testScreenshotSeedPicksNowThenLaterSetsElsewhere() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        func item(_ id: Int, _ start: Double, _ minutes: Double, place: Int?) -> ScheduleItem {
+            ScheduleItem(id: id, name: "Set \(id)", startTime: now.addingTimeInterval(start * 60),
+                         endTime: now.addingTimeInterval((start + minutes) * 60), locationId: place)
+        }
+        let schedule = [
+            item(1, -30, 60, place: 10),   // on now
+            item(2, 10, 30, place: 11),    // starts before 1 ends: skipped
+            item(3, 30, 30, place: 10),    // same place as 1: skipped
+            item(4, 40, 30, place: 12),
+            item(5, 80, 30, place: nil),   // no place: skipped
+            item(6, 90, 30, place: 10),
+            item(7, 130, 30, place: 11),
+            item(8, 170, 30, place: 12),   // a fifth: over the limit
+            ScheduleItem(id: 9, name: "No time", locationId: 12),
+        ]
+        let locations = [Location(id: 10, name: "A", imageUrl: URL(string: "https://example.org/a.jpg")),
+                         Location(id: 13, name: "D"),
+                         Location(id: 14, name: "E", imageUrl: URL(string: "https://example.org/e.jpg"))]
+        let seed = ScreenshotMode.seed(schedule: schedule, locations: locations, now: now)
+        XCTAssertEqual(seed.items, [1, 4, 6, 7])
+        XCTAssertEqual(seed.place, 14, "a place with a photo that none of the sets is at")
+        // After the event: nothing on now or later.
+        XCTAssertEqual(ScreenshotMode.seed(schedule: schedule, locations: [], now: now.addingTimeInterval(86_400)).items, [])
+    }
+
+    func testScreenshotScreens() {
+        let mode = ScreenshotMode(arguments: ["AttndScreenshotMode": "YES", "AttndScreen": "live-activity"], environment: [:])
+        XCTAssertEqual(mode?.screen, .liveActivity)
+        XCTAssertEqual(ScreenshotMode.Screen.home.tab, .home)
+        XCTAssertEqual(ScreenshotMode.Screen.assistant.tab, .home)
+        XCTAssertTrue(ScreenshotMode.Screen.assistant.seedsMySchedule)
+        XCTAssertFalse(ScreenshotMode.Screen.schedule.seedsMySchedule, "the existing screens stay as they were")
+        XCTAssertEqual(ScreenshotMode.Screen(rawValue: "live-activity-preview"), .liveActivityPreview)
+    }
 }

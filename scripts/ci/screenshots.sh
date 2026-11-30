@@ -7,7 +7,22 @@
 # boot, light appearance, clean status bar (9:41, full bars, charged), install, and for each screen
 # launch the app in screenshot mode (ScreenshotMode in Attnd/Helpers.swift: joins event DEMO through the
 # normal lookup/join path and opens the screen), wait for its ready marker, capture.
-# Output: build/screenshots/raw/<device>/<n>-<screen>.png (compose_screenshots.py frames them).
+# Output: build/screenshots/raw/<device>/<n>-<screen>.png (compose_screenshots.py frames them), numbered
+# in store order (Home first).
+#
+# Screens (ScreenshotMode): home, map, assistant (Ask Attnd answered by the rule-based router, never the
+# on-device model), schedule, live-activity, location, locations, updates. `home`, `assistant` and the Live
+# Activity show a few My schedule entries the app adds in memory for screenshots.
+# The Live Activity (phones only; captured last on each device, because it locks the simulator):
+#   1. `live-activity-preview`: the app draws the activity's own Lock Screen view (the widget's view code)
+#      on a Lock Screen-style background -> build/screenshots/live-activity/<device>-rendered.png
+#   2. `live-activity`: the app starts the real Live Activity, scripts/ci/sim_lock.m presses the side
+#      button inside the simulator (no simctl / devicectl command locks a simulator), and the Lock Screen
+#      is captured -> build/screenshots/live-activity/<device>-lock-screen.png. It counts only when the
+#      app reports its scene went to the background and the capture isn't a dark (sleeping) display; a
+#      dark one gets a second press, which wakes the Lock Screen.
+#   The real Lock Screen is used when it worked, else the rendered one (LIVE_ACTIVITY_SHOT: auto, the
+#   default; `render` skips the lock; `lock` requires it).
 #
 # Devices (newest iOS runtime; device types picked from `simctl list runtimes/devicetypes -j`):
 #   iphone-69   newest "iPhone NN Pro Max"  (6.9", 1320x2868)
@@ -28,6 +43,7 @@
 #      ATTND_SERVER (default dev.attnd.app; the static key only works there)
 #      SCREENSHOT_DEVICES (default "iphone-69 iphone-63 iphone-duo")
 #      SCREENSHOT_EVENT_CODE (default DEMO), SETTLE_SECONDS (default 5), DUO_REQUIRED (default 0)
+#      LIVE_ACTIVITY_SHOT (auto | render | lock, default auto)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -36,16 +52,19 @@ server="${ATTND_SERVER:-dev.attnd.app}"
 devices="${SCREENSHOT_DEVICES:-iphone-69 iphone-63 iphone-duo}"
 event_code="${SCREENSHOT_EVENT_CODE:-DEMO}"
 settle="${SETTLE_SECONDS:-5}"
-phone_screens=(map schedule location locations updates)
-duo_screens=(map-pane location schedule updates)          # unfolded, inner display
-duo_cover_screens=(map schedule location updates)           # folded, cover display
+# Store order; <= 10 per App Store set (the Duo set holds the unfolded and the folded screens together).
+phone_screens=(home map assistant schedule live-activity location locations updates)
+duo_screens=(home map-pane assistant schedule location)     # unfolded, inner display
+duo_cover_screens=(home map schedule location updates)      # folded, cover display (no Live Activity on the Duo)
+live_activity_shot="${LIVE_ACTIVITY_SHOT:-auto}"
 
 out=build/screenshots/raw
+extra=build/screenshots/live-activity  # both Live Activity versions, for comparison (not uploaded)
 display=""     # the display to capture (set for the iPhone Duo only)
 duo_dir=""     # iphone-duo (unfolded, portrait) or iphone-duo-wide (unfolded, landscape)
 ready_size=""  # the app's window size from its last ready marker
-rm -rf "$out"
-mkdir -p "$out"
+rm -rf "$out" "$extra"
+mkdir -p "$out" "$extra"
 
 # --- Pick device types + runtime and find or create one simulator per target ---------------------
 xcrun simctl list runtimes -j > build/simctl-runtimes.json
@@ -300,6 +319,69 @@ unfold_duo() {  # udid → 0 when the inner display hosts the app in portrait
   return 1
 }
 
+build_lock() {  # → 0 when build/sim-lock is ready
+  [ -x build/sim-lock ] && return 0
+  if ! xcrun -sdk iphonesimulator clang -arch "$(uname -m)" -mios-simulator-version-min=17.0 -O2 -fobjc-arc \
+      -o build/sim-lock scripts/ci/sim_lock.m -framework IOKit -framework CoreFoundation -framework Foundation \
+      || ! codesign -f -s - build/sim-lock; then
+    echo "::warning::Could not build the side button helper"; rm -f build/sim-lock; return 1
+  fi
+}
+
+# The real Live Activity on the real Lock Screen: start it, press the side button, check, capture.
+lock_screen_capture() {  # udid file → 0 when the capture shows the Lock Screen
+  local udid=$1 file=$2 container background bytes attempt
+  build_lock || return 1
+  launch_screen "$udid" live-activity || return 1
+  container=$(xcrun simctl get_app_container "$udid" "$bundle_id" data 2>/dev/null) || return 1
+  background="$container/Documents/attnd-screenshot-background"
+  rm -f "$background"
+  sleep 2
+  for attempt in 1 2 3; do
+    xcrun simctl spawn "$udid" "$PWD/build/sim-lock" > /dev/null || { echo "::warning::The side button helper failed"; return 1; }
+    sleep 4
+    if [ ! -f "$background" ]; then
+      echo "::warning::The side button press didn't send the app to the background (not locked)"
+      return 1
+    fi
+    snap "$udid" "$file"
+    bytes=$(stat -f %z "$file")
+    # A sleeping display captures black (a small PNG); the next press wakes it on the Lock Screen.
+    if [ "$bytes" -gt 250000 ]; then
+      echo "  $file  $(png_size "$file")  (Lock Screen after press $attempt, $bytes bytes)"
+      return 0
+    fi
+    echo "  press $attempt: dark capture ($bytes bytes), pressing again"
+  done
+  echo "::warning::The Lock Screen stayed dark"
+  return 1
+}
+
+# The Live Activity screenshot (see the header): the real Lock Screen when it works, else the app's drawing.
+capture_live_activity() {  # udid key file
+  local udid=$1 key=$2 file=$3
+  rm -f "$file"
+  if [ "$live_activity_shot" != lock ]; then
+    if capture "$udid" live-activity-preview "$extra/$key-rendered.png"; then
+      cp "$extra/$key-rendered.png" "$file"
+    else
+      echo "::warning::$key: the app couldn't draw the Live Activity"
+    fi
+  fi
+  if [ "$live_activity_shot" != render ]; then
+    if lock_screen_capture "$udid" "$extra/$key-lock-screen.png"; then
+      cp "$extra/$key-lock-screen.png" "$file"
+      echo "  $file: the real Lock Screen"
+    elif [ "$live_activity_shot" = lock ]; then
+      echo "::error::$key: no Live Activity on the Lock Screen (LIVE_ACTIVITY_SHOT=lock)"
+      return 1
+    elif [ -f "$file" ]; then
+      echo "::warning::$key: couldn't lock the simulator; the Live Activity screenshot is the app's drawing of it"
+    fi
+  fi
+  [ -f "$file" ] || { echo "::warning::$key: no Live Activity screenshot"; return 0; }
+}
+
 # --- Capture ----------------------------------------------------------------------------------------
 for key in $devices; do
   udid=$(printf '%s' "$udids" | awk -v k="$key" '$1 == k { print $2 }')
@@ -338,10 +420,18 @@ for key in $devices; do
   fi
   mkdir -p "$dest"
   n=1
+  live_n=""
   for screen in "${screens[@]}"; do
-    capture "$udid" "$screen" "$dest/$n-$screen.png"
+    if [ "$screen" = live-activity ]; then
+      live_n=$n  # captured last: it locks the simulator
+    else
+      capture "$udid" "$screen" "$dest/$n-$screen.png"
+    fi
     n=$((n + 1))
   done
+  if [ -n "$live_n" ]; then
+    capture_live_activity "$udid" "$key" "$dest/$live_n-live-activity.png"
+  fi
   xcrun simctl terminate "$udid" "$bundle_id" 2>/dev/null || true
   finish "$udid"
 done

@@ -19,7 +19,8 @@ shared:
 The rules: [`../Attnd-Web/docs/shared/live-follow.md`](../../../Attnd-Web/docs/shared/live-follow.md) (what it follows,
 content, start, links, urgent, reminders) and, for onboarding,
 [`../Attnd-Web/docs/shared/planner.md`](../../../Attnd-Web/docs/shared/planner.md) §7. This doc says how iOS implements
-them. The app and the App Clip (the clip through its own `AttndClipWidgets` extension); never in screenshot mode.
+them. The app and the App Clip (the clip through its own `AttndClipWidgets` extension); never in screenshot mode, except
+the App Store screenshot's activity (below).
 
 ## Files and types
 
@@ -35,7 +36,13 @@ them. The app and the App Clip (the clip through its own `AttndClipWidgets` exte
   `opens_at`, `follows_hearts`, `follows_plan`, `day_complete`, `completed_count`, `now_source`, `next_source`,
   `free_until`, `next_point`, `next_distance`, `next_direction_label`, `hint`, `buttons`, `stale_text`, `leave_by`,
   `late_state`; every field optional, so the server's urgent-only push decodes).
-- `AttndWidgets/EventLiveActivity.swift`: the views and their previews (every state).
+- `AttndWidgets/EventLiveActivity.swift`: the widget configuration and the previews (every state). The views are
+  `LiveActivityViews.swift` (app, App Clip and both extensions), over `LiveActivityViewContext` (attributes, state,
+  stale), which the widget builds from ActivityKit's `ActivityViewContext`, so the app can draw the Lock Screen view too.
+- **Store screenshot** (`ScreenshotMode` `live-activity` / `live-activity-preview`, [`docs/store.md`](../store.md)):
+  `LiveFollowController.screenshotContent` computes today's content with the planner from the screenshot's in-memory
+  My schedule (followed now, no urgent block, no theme); `startForScreenshot` starts it for real (no push token, no
+  reminders, nothing stored), `LiveActivityScreenshotView` draws its Lock Screen view on a Lock Screen–style background.
 
 ## How iOS does it
 

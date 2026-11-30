@@ -1,9 +1,13 @@
 # One caption per screen: <screen>=<caption>. At most two lines on the image (wrapped
-# automatically; use " | " to force the break). Screens: map, map-pane, locations,
-# location, schedule, updates. Order and devices are set in scripts/ci/screenshots.sh.
+# automatically; use " | " to force the break). Screens: home, map, map-pane, assistant,
+# schedule, live-activity, location, locations, updates. Order and devices are set in
+# scripts/ci/screenshots.sh (Home first).
+home=Your event at a glance
 map=Every stage, vendor and restroom on one map
 map-pane=Unfold for the map and more, side by side
+assistant=Ask about the event | and plan your day
 schedule=See what's on now | and what's up next
+live-activity=Now and next | on your Lock Screen
 location=Details and walking directions for every spot
 locations=Find any place at the event in seconds
 updates=Updates from the organizer, as they happen

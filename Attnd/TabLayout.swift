@@ -9,9 +9,10 @@
 //     full-screen cover opened by the floating "My plan" button on every tab (AssistantView.swift).
 //   - The tab selected after joining: `default_tab` when listed, else Map, else the first.
 //   - Home (API-024): always on, first and the default tab (owner, Nov 21, 2026; `withHome`), the
-//     event's `home` layout sections (`HomeTab` in ScreenLayoutViews.swift); never in screenshot mode.
-//   - The Locations tab is titled "Places" (the app's word for locations); screenshot mode keeps
-//     "Locations" so the store screenshots stay exactly as they were.
+//     event's `home` layout sections (`HomeTab` in ScreenLayoutViews.swift). Screenshot mode has
+//     the same tabs (Home included since Nov 30, 2026: the store screenshots start with Home) and
+//     opens the tab of its screen (`opening`).
+//   - The Locations tab is titled "Places" (the app's word for locations), in screenshots too.
 //   - Options (the gear) is on one tab's root screen only: Home's header row (so Updates is
 //     optional), else Updates, else the first tab (`optionsTab`), so it is always reachable.
 //   - `MapNavigation`: the Map tab's stack of pushed place details and its pending pin focus
@@ -24,15 +25,16 @@ struct TabLayout: Hashable, Sendable {
     /// The tab selected after joining.
     var defaultTab: EventTab
 
-    /// Screenshot mode drops the Home tab (API-024): the store screenshots keep the built-in tabs.
-    static func resolve(_ display: DisplayConfig, hasFlyer: Bool, screenshotMode: Bool = false) -> TabLayout {
+    /// The app's tabs. `withHome: false` gives the event's own tabs before the Home rule (Home
+    /// dropped), only to test the base rules.
+    static func resolve(_ display: DisplayConfig, hasFlyer: Bool, withHome: Bool = true) -> TabLayout {
         var display = display
-        if screenshotMode, let tabs = display.tabs {
+        if !withHome, let tabs = display.tabs {
             display.tabs = tabs.filter { $0 != .home }
             if display.defaultTab == .home { display.defaultTab = nil }
         }
         let layout = TabLayout(tabs: display.resolvedTabs(hasFlyer: hasFlyer), defaultTab: display.resolvedDefaultTab(hasFlyer: hasFlyer))
-        if screenshotMode { return layout }
+        if !withHome { return layout }
         // Home's rule sees the whole list, so the five-tab cut drops Flyer / Places, never a tab
         // that happens to be listed sixth (Schedule added back last, batch 7).
         if let listed = display.tabs, !listed.isEmpty {
@@ -62,10 +64,15 @@ struct TabLayout: Hashable, Sendable {
         return TabLayout(tabs: tabs, defaultTab: .home)
     }
 
+    /// Screenshot mode: the same tabs, opened on `tab` (the screen's) when it is one of them.
+    func opening(_ tab: EventTab) -> TabLayout {
+        guard tabs.contains(tab) else { return self }
+        return TabLayout(tabs: tabs, defaultTab: tab)
+    }
+
     /// The tab bar's (and the tab's navigation) title.
-    static func title(_ tab: EventTab, screenshotMode: Bool) -> String {
-        if tab == .locations && !screenshotMode { return "Places" }
-        return tab.title
+    static func title(_ tab: EventTab) -> String {
+        tab == .locations ? "Places" : tab.title
     }
 
     func contains(_ tab: EventTab) -> Bool { tabs.contains(tab) }

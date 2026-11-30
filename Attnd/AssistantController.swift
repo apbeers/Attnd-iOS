@@ -1043,6 +1043,8 @@ final class AssistantController {
 
     /// Puts the keyboard up on the plan page's text box (now, or as soon as the page is shown).
     func focusInput() {
+        // Screenshot mode: never the keyboard over the chat.
+        guard !ScreenshotMode.isActive else { return }
         focusPending = true
         focusSerial += 1
     }

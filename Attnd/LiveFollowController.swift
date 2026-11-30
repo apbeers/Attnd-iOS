@@ -31,7 +31,8 @@
 //   background tasks, and the app and the clip are the same): between foreground visits the
 //   activity's timers tick on their own and silent pushes refresh it.
 //
-// Nothing here runs in screenshot mode.
+// Nothing here runs in screenshot mode, except `screenshotContent` / `startForScreenshot` for the
+// Live Activity store screenshot (started locally, no push token, no reminders).
 
 import ActivityKit
 import CoreLocation
@@ -147,6 +148,63 @@ final class LiveFollowController {
             return at
         }
         return nil
+    }
+
+    // MARK: - Screenshot mode
+
+    /// The App Store screenshots' Live Activity (`ScreenshotMode` `live-activity` /
+    /// `live-activity-preview`): today's content as the planner computes it from the joined
+    /// event and the screenshot's in-memory My schedule, followed "now" (no 2 h lead), without an
+    /// urgent block or the event's theme (screenshots use the brand colours). nil when there is
+    /// nothing to follow.
+    func screenshotContent(now: Date = .now) async -> LiveActivityViewContext? {
+        guard ScreenshotMode.isActive, let appState, let bundle = appState.currentBundle else { return nil }
+        let event = bundle.event
+        let inputs = LiveFollowInputs(
+            bundle: bundle,
+            personal: appState.personal,
+            places: appState.followPlaces(bundle),
+            plan: appState.planner.plan,
+            hasPlan: appState.planner.hasPlan,
+            user: nil,
+            forcedDayStart: EventTimeFormat.calendar(in: event.timeZone).startOfDay(for: now),
+            enabled: true,
+            now: now
+        )
+        let computed = await inputs.compute()
+        guard let day = computed.day else { return nil }
+        var state = computed.stateNow ?? inputs.state(at: now, for: day)
+        state.urgent = nil
+        let attributes = EventActivityAttributes(
+            eventId: event.id,
+            eventName: event.name,
+            accentHex: nil,
+            timeZoneIdentifier: event.timeZone.identifier,
+            dayStart: day.dayStart,
+            theme: nil
+        )
+        return LiveActivityViewContext(attributes: attributes, state: state, isStale: false)
+    }
+
+    /// Starts the screenshot's Live Activity for real (local only: no push token, never sent to
+    /// the server), after ending any left from an earlier launch. True when ActivityKit took it.
+    func startForScreenshot() async -> Bool {
+        for activity in Activity<EventActivityAttributes>.activities {
+            await activity.end(nil, dismissalPolicy: .immediate)
+        }
+        guard let content = await screenshotContent() else { return false }
+        do {
+            _ = try Activity.request(
+                attributes: content.attributes,
+                content: ActivityContent(state: content.state, staleDate: nil, relevanceScore: 100),
+                pushType: nil
+            )
+            AppLog.notice(.liveStart, "Live Activity started (screenshot)", Self.startFields(content.state, scheduled: false, items: 0))
+            return true
+        } catch {
+            AppLog.caught(error, .live, "live_start_screenshot", level: .warning)
+            return false
+        }
     }
 
     // MARK: - Update

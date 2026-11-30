@@ -30,6 +30,9 @@ struct AppRootView: View {
         Group {
             if ScreenshotMode.current?.screen == .orientationProbe {
                 ScreenshotOrientationProbe()
+            } else if let activity = appState.screenshotActivity {
+                // Screenshot mode's `live-activity-preview` (LiveActivityScreenshotView.swift).
+                LiveActivityScreenshotView(activity: activity)
             } else if appState.mustUpdate {
                 UpdateRequiredView()
                     .transition(.opacity)
@@ -75,6 +78,8 @@ struct AppRootView: View {
             }
             // Usage counts (API-005) go out before the app may be suspended.
             if phase == .background {
+                // Screenshot mode's Live Activity screens: tells the capture script the lock took.
+                ScreenshotMode.noteBackground()
                 appState.flushUsage()
                 appState.flushPersonalState()
                 AppLog.flush()

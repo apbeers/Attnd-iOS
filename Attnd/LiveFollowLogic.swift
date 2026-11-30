@@ -6,13 +6,14 @@
 // UserNotifications.
 //
 //   - FollowDay / LiveActivityPlanner.followDay: which day to follow (today while something
-//     is left, else the next event day), what it follows (the plan's items, else hearted items,
-//     else the event's own schedule) and when the activity starts (2 h before the first item
-//     or the gates opening).
+//     is left, else the next event day), what it follows (My schedule, else the event's own
+//     schedule) and when the activity starts (2 h before the first item or the gates opening).
 //   - LiveActivityPlanner.content: current / next / after, walk minutes, urgent block,
 //     "gates open", end-of-day summary; staleDate.
+//   - LiveActivityPlanner.decorate: the organizer's buttons and stale text, the empty hint and
+//     running late for Next ("Leave now" / "Running late") while following My schedule.
 //   - LiveActivityPlanner.decision: start now, schedule for later, or nothing.
-//   - ReminderPlanner: "Prairie Lights in 15 min · 8 min walk" before hearted and planned items.
+//   - ReminderPlanner: "Prairie Lights in 15 min · 8 min walk" before My schedule's items.
 //   - FollowPromptText: the "tap to follow on your Lock Screen" notification.
 
 import Foundation
@@ -22,7 +23,7 @@ import Foundation
 struct FollowDay: Hashable, Sendable {
     /// Start of the day in the event's time zone.
     var dayStart: Date
-    /// True: the user's hearted items; false: the plan's or the event's own schedule for that day.
+    /// True: My schedule's items (and timed places); false: the event's own schedule for that day.
     var followsHearts: Bool
     /// The day's items (by start, then id), including ones already over.
     var items: [ScheduleItem]
@@ -32,8 +33,6 @@ struct FollowDay: Hashable, Sendable {
     var startAt: Date
     /// When the last item ends.
     var endAt: Date
-    /// True: the user's plan (spec §6), which wins over hearts.
-    var followsPlan = false
     /// My schedule's places with a time on this day (they are part of "my" day).
     var places: [FollowPlace] = []
     /// Every timed item of the day: what's on at the event when My schedule has nothing on.
@@ -61,13 +60,11 @@ enum LiveActivityPlanner {
     static let staleGrace: TimeInterval = 60
 
     /// The day to follow: today while one of its items hasn't ended, otherwise the next day
-    /// of the event with items. The plan's items (`planned`) when some of that day's haven't
-    /// ended, else hearted items when the user hearted any that day that haven't ended, else
-    /// every item of the day (plan > hearts > the event's own day, as Android). nil: nothing left.
+    /// of the event with items. My schedule's items (`hearted`, and its timed `places`) when some
+    /// of that day's haven't ended, else every item of the day (as Android). nil: nothing left.
     static func followDay(
         schedule: [ScheduleItem],
         hearted: Set<Int>,
-        planned: Set<Int> = [],
         places: [FollowPlace] = [],
         eventStart: Date?,
         now: Date,
@@ -98,13 +95,9 @@ enum LiveActivityPlanner {
             let dayPlaces = placeDays[day] ?? []
             let openPlaces = dayPlaces.filter { $0.end > now }
             guard !open.isEmpty || !openPlaces.isEmpty else { continue }
-            let followsPlan = open.contains { planned.contains($0.id) }
-            let followsHearts = !followsPlan && (open.contains { hearted.contains($0.id) } || !openPlaces.isEmpty)
-            let mine = followsPlan || followsHearts
-            let items = followsPlan
-                ? all.filter { planned.contains($0.id) }
-                : followsHearts ? all.filter { hearted.contains($0.id) } : all
-            let followedPlaces = mine ? dayPlaces : []
+            let followsHearts = open.contains { hearted.contains($0.id) } || !openPlaces.isEmpty
+            let items = followsHearts ? all.filter { hearted.contains($0.id) } : all
+            let followedPlaces = followsHearts ? dayPlaces : []
             let gates = eventStart.flatMap { calendar.isDate($0, inSameDayAs: day) ? $0 : nil }
             let starts = items.compactMap(\.startTime) + followedPlaces.map(\.start)
             let first = starts.min() ?? day
@@ -118,7 +111,6 @@ enum LiveActivityPlanner {
                 gatesOpen: gates,
                 startAt: startAt,
                 endAt: endAt,
-                followsPlan: followsPlan,
                 places: followedPlaces,
                 eventItems: all
             )
@@ -127,27 +119,26 @@ enum LiveActivityPlanner {
     }
 
     /// What `followDay` gets under the organizer's choice (API-027 `live_activity.follows`):
-    /// `my_schedule` today's rule; `everything` every item of the day (no hearts, plan or places);
+    /// `my_schedule` today's rule; `everything` every item of the day (no hearts or places);
     /// `location` only the items at that place (an unknown place → My schedule's rule).
     struct FollowInputs: Hashable, Sendable {
         var schedule: [ScheduleItem]
         var hearted: Set<Int>
-        var planned: Set<Int>
         var places: [FollowPlace]
     }
 
     static func inputs(
         _ settings: LiveActivitySettings?, bundle: EventBundle,
-        hearted: Set<Int>, planned: Set<Int>, places: [FollowPlace]
+        hearted: Set<Int>, places: [FollowPlace]
     ) -> FollowInputs {
         let settings = settings ?? .defaults
         if let location = settings.followedLocation(in: bundle) {
-            return FollowInputs(schedule: bundle.schedule.filter { $0.locationId == location }, hearted: [], planned: [], places: [])
+            return FollowInputs(schedule: bundle.schedule.filter { $0.locationId == location }, hearted: [], places: [])
         }
         if settings.follows == .everything {
-            return FollowInputs(schedule: bundle.schedule, hearted: [], planned: [], places: [])
+            return FollowInputs(schedule: bundle.schedule, hearted: [], places: [])
         }
-        return FollowInputs(schedule: bundle.schedule, hearted: hearted, planned: planned, places: places)
+        return FollowInputs(schedule: bundle.schedule, hearted: hearted, places: places)
     }
 
     enum Decision: Hashable, Sendable {
@@ -213,7 +204,7 @@ enum LiveActivityPlanner {
             guard let start = item.startTime, let end = ScheduleTiming.effectiveEnd(of: item) else { return nil }
             return Entry(item: item, start: start, end: end, locationId: item.locationId)
         }
-        let mine = day.followsPlan || day.followsHearts
+        let mine = day.followsHearts
         let order: (Entry, Entry) -> Bool = { a, b in
             if a.start != b.start { return a.start < b.start }
             if (a.item == nil) != (b.item == nil) { return a.item != nil }
@@ -306,7 +297,6 @@ enum LiveActivityPlanner {
             urgent: urgent,
             opensAt: day.gatesOpen.flatMap { $0 > now ? $0 : nil },
             followsHearts: day.followsHearts,
-            followsPlan: day.followsPlan ? true : nil,
             dayComplete: complete ? true : nil,
             completedCount: complete ? completed : nil,
             nowSource: nowSource,
@@ -316,6 +306,33 @@ enum LiveActivityPlanner {
             nextDistance: distanceText,
             nextDirectionLabel: directionLabel
         )
+    }
+
+    /// The organizer's buttons and stale text (API-027), the empty hint while nothing is in My
+    /// schedule (`hasMine` false), and running late for My schedule's next item (assistant spec §6,
+    /// `LiveAssist.runningLate` over My schedule's day view): `leave_by`, `late_state` and the walk
+    /// minutes, only while following My schedule and when the late item is Next (Android's
+    /// `LiveFollow.decorate`).
+    static func decorate(
+        _ content: EventActivityAttributes.ContentState,
+        day: FollowDay,
+        settings: LiveActivitySettings?,
+        hasMine: Bool,
+        late: RunningLate?
+    ) -> EventActivityAttributes.ContentState {
+        var result = content
+        let settings = settings ?? .defaults
+        result.buttons = settings.buttons == nil ? nil : settings.activityButtons
+        result.staleText = settings.staleText
+        if !hasMine, result.dayComplete != true {
+            result.hint = emptyHint
+        }
+        if let late, day.followsHearts, let next = result.next?.id, next == late.itemId {
+            result.leaveBy = late.leaveBy
+            result.lateState = late.state == .leaveNow ? "leave_now" : "cant_make_it"
+            result.walkMinutesToNext = late.walkMinutes
+        }
+        return result
     }
 
     /// When the content goes out of date: just after the next change (current ends, next

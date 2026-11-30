@@ -13,12 +13,14 @@
 //     5+ characters — is within edit distance 1 of it (a typo, lowest).
 //   - Time words filter schedule items, in the EVENT's time zone: now / happening now,
 //     next / up next / soon (starting within 2 h), today, tonight (starts at 17:00 or later
-//     today), tomorrow, weekday names (saturday, sat), clock times (3pm, 3 pm, 3:30, 15:00,
-//     noon: in progress at that time on one of the event's days, or starting within 30 min
-//     after it). A query of only time words returns schedule items only.
+//     today), tomorrow, weekday names (saturday; sat only when no indexed text has the word
+//     "sat"), clock times (3pm, 3 pm, 3p, 3 p.m., 3:30, 15:00, noon, midnight: in progress at that
+//     time on one of the event's days, or starting within 30 min after it). Day words look at the
+//     day an item starts on. Time words of one kind are alternatives ("now next", "saturday
+//     sunday", "3pm 5pm"); every kind must hold. A query of only time words returns schedule items only.
 //   - Score: field weight × match quality, + a boost for items happening now (largest) or
 //     next, − a penalty that puts ended items last. Ties: schedule, location, update, event,
-//     then title.
+//     then the normalised title, then the id.
 //   - An empty query has no results (the search screen shows suggestions instead).
 
 import Foundation
@@ -41,7 +43,14 @@ enum SearchTarget: Hashable, Sendable {
         }
     }
 
-    /// Short stable reference, e.g. "s12" (logs and tie-breaks).
+    /// The item's id (the event's id for `.event`): the last tie-break, compared as a number.
+    var itemId: Int {
+        switch self {
+        case .scheduleItem(let id), .location(let id), .notification(let id), .event(let id): return id
+        }
+    }
+
+    /// Short stable reference, e.g. "s12" (logs).
     var reference: String {
         switch self {
         case .scheduleItem(let id): return "s\(id)"
@@ -161,17 +170,29 @@ enum EventSearch {
         EventSearchIndex(bundle).search(query, now: now)
     }
 
-    /// Suggestions for an empty query: happening now, up next, then the location categories.
-    static func suggestions(_ bundle: EventBundle) -> [SearchSuggestion] {
+    /// Suggestions for an empty query: happening now / up next (only while something is), then the
+    /// categories the locations use (in the bundle's order, then any others).
+    static func suggestions(_ bundle: EventBundle, now: Date) -> [SearchSuggestion] {
         var result: [SearchSuggestion] = []
-        if !bundle.schedule.isEmpty {
+        let labels = Set(bundle.schedule.compactMap { timeLabel($0, now: now) })
+        if labels.contains(.now) {
             result.append(SearchSuggestion(title: "Happening now", systemImage: "dot.radiowaves.left.and.right", query: "now"))
+        }
+        if labels.contains(.next) {
             result.append(SearchSuggestion(title: "Up next", systemImage: "clock", query: "next"))
         }
-        for category in LocationGrouping.categories(bundle.categories, locations: bundle.locations) {
+        for category in usedCategories(bundle) {
             result.append(SearchSuggestion(title: category, systemImage: "tag", query: category))
         }
         return result
+    }
+
+    /// The categories the locations use: the bundle's `categories` order first, then any others.
+    static func usedCategories(_ bundle: EventBundle) -> [String] {
+        var seen = Set<String>()
+        let used = bundle.locations.compactMap { $0.category?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+        return bundle.categories.filter { used.contains($0) } + used.filter { !bundle.categories.contains($0) }
     }
 
     // MARK: Normalisation
@@ -205,17 +226,17 @@ enum EventSearch {
     // MARK: Parsing
 
     private static let weekdays: [String: Int] = [
-        "sunday": 1, "sun": 1,
-        "monday": 2, "mon": 2,
-        "tuesday": 3, "tue": 3, "tues": 3,
-        "wednesday": 4, "wed": 4,
-        "thursday": 5, "thu": 5, "thur": 5, "thurs": 5,
-        "friday": 6, "fri": 6,
-        "saturday": 7, "sat": 7,
+        "sunday": 1, "monday": 2, "tuesday": 3, "wednesday": 4, "thursday": 5, "friday": 6, "saturday": 7,
     ]
 
-    /// Splits a query into text tokens and time words.
-    static func parse(_ query: String) -> ParsedSearchQuery {
+    /// Abbreviations are time words only when no indexed text uses them as a word ("Sun Stage").
+    private static let weekdayAbbreviations: [String: Int] = [
+        "sun": 1, "mon": 2, "tue": 3, "tues": 3, "wed": 4, "thu": 5, "thur": 5, "thurs": 5, "fri": 6, "sat": 7,
+    ]
+
+    /// Splits a query into text tokens and time words. `vocabulary` is the set of normalised words
+    /// in the searched content; a weekday abbreviation that is also a word there stays text.
+    static func parse(_ query: String, vocabulary: Set<String> = []) -> ParsedSearchQuery {
         // Time words are recognised on whitespace-separated pieces before punctuation is
         // stripped, so "3:30" stays one clock time. Edge punctuation ("tonight?") is ignored.
         let edge = CharacterSet.punctuationCharacters.union(.symbols).subtracting(CharacterSet(charactersIn: ":"))
@@ -248,16 +269,22 @@ enum EventSearch {
                 filters.append(.tomorrow); i += 1; continue
             case "noon":
                 filters.append(.clock([12 * 60])); i += 1; continue
+            case "midnight":
+                filters.append(.clock([0])); i += 1; continue
             default:
                 break
             }
             if let weekday = weekdays[piece] {
                 filters.append(.weekday(weekday)); i += 1; continue
             }
+            if let weekday = weekdayAbbreviations[piece], !vocabulary.contains(piece) {
+                filters.append(.weekday(weekday)); i += 1; continue
+            }
             if let minutes = clockMinutes(piece, suffix: nil) {
                 filters.append(.clock(minutes)); i += 1; continue
             }
-            if let following, ["am", "pm", "a", "p"].contains(following),
+            // "3 pm", "3 p", "3 p.m." (edge dots already trimmed: "p.m").
+            if let following, ["am", "pm", "a", "p"].contains(following.replacingOccurrences(of: ".", with: "")),
                let minutes = clockMinutes(piece, suffix: following) {
                 filters.append(.clock(minutes)); i += 2; continue
             }
@@ -267,10 +294,12 @@ enum EventSearch {
         return ParsedSearchQuery(tokens: tokens, timeFilters: filters)
     }
 
-    /// "3pm" → [900], "3:30" → [210, 930], "15:00" → [900], "7" → nil (a bare number isn't a time
-    /// unless a separate "pm"/"am" follows: `suffix`).
+    /// "3pm" → [900], "3p.m" → [900], "3:30" → [210, 930], "12:30" → [30, 750], "15:00" → [900],
+    /// "7" → nil (a bare number isn't a time unless a separate "pm"/"am" follows: `suffix`).
     static func clockMinutes(_ piece: String, suffix: String?) -> [Int]? {
-        var text = Substring(piece)
+        // Dotted a.m. / p.m.: "3p.m" (edge dots trimmed) reads as "3pm".
+        let undotted = piece.hasSuffix("a.m") || piece.hasSuffix("p.m") ? piece.replacingOccurrences(of: ".", with: "") : piece
+        var text = Substring(undotted)
         var meridiem: Character?
         if let suffix {
             meridiem = suffix.first
@@ -369,6 +398,32 @@ enum EventSearch {
     }
 
     // MARK: Time filters
+
+    /// Whether `item` passes every time word of a query: words of one kind are alternatives
+    /// (now or next; any named day; any clock time), and every kind present must hold (`tonight` is
+    /// a kind of its own).
+    static func matches(
+        _ item: ScheduleItem,
+        _ filters: [SearchTimeFilter],
+        now: Date,
+        calendar: Calendar,
+        eventDays: [Date]
+    ) -> Bool {
+        var groups: [Int: [SearchTimeFilter]] = [:]
+        for filter in filters {
+            let group: Int
+            switch filter {
+            case .now, .next: group = 0
+            case .today, .tomorrow, .weekday: group = 1
+            case .tonight: group = 2
+            case .clock: group = 3
+            }
+            groups[group, default: []].append(filter)
+        }
+        return groups.values.allSatisfy { group in
+            group.contains { matches(item, $0, now: now, calendar: calendar, eventDays: eventDays) }
+        }
+    }
 
     static func matches(
         _ item: ScheduleItem,
@@ -489,6 +544,8 @@ struct EventSearchIndex: Sendable {
     }
 
     let entries: [Entry]
+    /// Every normalised word in the searched content (weekday abbreviations that are words stay text).
+    let vocabulary: Set<String>
     let timeZone: TimeZone
     let calendar: Calendar
     /// Start of each day the event or its schedule covers (event time zone), for clock times.
@@ -521,7 +578,8 @@ struct EventSearchIndex: Sendable {
         var entries: [Entry] = []
 
         for item in bundle.schedule {
-            let locationName = item.locationName ?? item.locationId.flatMap { locationNames[$0] } ?? EventSearch.generalLocation
+            let locationName = item.locationName.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+                ?? item.locationId.flatMap { locationNames[$0] } ?? EventSearch.generalLocation
             let time = EventSearch.dayTimeRange(start: item.startTime, end: item.endTime, timeZone: timeZone)
             entries.append(Entry(
                 target: .scheduleItem(item.id),
@@ -597,6 +655,12 @@ struct EventSearchIndex: Sendable {
         ))
 
         self.entries = entries
+        var vocabulary = Set<String>()
+        for entry in entries {
+            for word in entry.titleWords { vocabulary.insert(word.text) }
+            for field in entry.fields { vocabulary.formUnion(field.words) }
+        }
+        self.vocabulary = vocabulary
     }
 
     /// Normalised words of a title, remembering where each character came from.
@@ -625,16 +689,13 @@ struct EventSearchIndex: Sendable {
     // MARK: Search
 
     func search(_ query: String, now: Date) -> [EventSearchResult] {
-        let parsed = EventSearch.parse(query)
+        let parsed = EventSearch.parse(query, vocabulary: vocabulary)
         guard !parsed.isEmpty else { return [] }
         var results: [(result: EventSearchResult, sortTitle: String)] = []
 
         for entry in entries {
             if let item = entry.item {
-                let passes = parsed.timeFilters.allSatisfy {
-                    EventSearch.matches(item, $0, now: now, calendar: calendar, eventDays: eventDays)
-                }
-                guard passes else { continue }
+                guard EventSearch.matches(item, parsed.timeFilters, now: now, calendar: calendar, eventDays: eventDays) else { continue }
             } else if parsed.tokens.isEmpty {
                 // Only time words: schedule items only.
                 continue
@@ -695,7 +756,7 @@ struct EventSearchIndex: Sendable {
             if a.result.score != b.result.score { return a.result.score > b.result.score }
             if a.result.kind != b.result.kind { return a.result.kind.rawValue < b.result.kind.rawValue }
             if a.sortTitle != b.sortTitle { return a.sortTitle < b.sortTitle }
-            return a.result.target.reference < b.result.target.reference
+            return a.result.target.itemId < b.result.target.itemId
         }.map(\.result)
     }
 

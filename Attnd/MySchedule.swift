@@ -33,6 +33,9 @@ enum MyScheduleTitle {
     static func reminder(_ minutes: Int) -> String {
         minutes == 60 ? "1 hour before" : "\(minutes) min before"
     }
+
+    /// The Undo toast after Remove from My Schedule: "Taco Row removed from My Schedule".
+    static func removed(_ name: String?) -> String { "\(name ?? "It") removed from My Schedule" }
 }
 
 enum ScheduleEntryKind: String, Codable, Hashable, Sendable {
@@ -556,9 +559,44 @@ struct MySchedule: Hashable, Sendable {
         for day in days {
             for item in day.items { if let current = bundle.scheduleItem(item.itemId) { prints[item.itemId] = Planner.fingerprint(current) } }
         }
+        // Timed food places cover their meal breaks: an edit's re-solve doesn't plan another one there.
+        var constraints = preferences.constraints
+        constraints.mealsDone.formUnion(mealsCovered(bundle))
         return Plan(eventId: bundle.event.id, createdAt: Date(timeIntervalSince1970: 0), request: "",
                     preferences: preferences.planPreferences, days: days, fingerprints: prints,
-                    constraints: preferences.constraints, checkedOff: checkedOff.intersection(Set(itemsByDay.values.flatMap { $0 })))
+                    constraints: constraints, checkedOff: checkedOff.intersection(Set(itemsByDay.values.flatMap { $0 })))
+    }
+}
+
+extension PlanEdit {
+    /// An edit of the day view (`MySchedule.dayPlan`) keeps My schedule's timed food places: a meal
+    /// break of `before` whose slot My schedule covers (`constraints.mealsDone`) stays in the result
+    /// when the re-solve has no meal of that kind that day, so editing the day never drops or moves
+    /// the person's lunch. Plans that aren't day views (no covered slots) are unchanged.
+    func keepingScheduleMeals(_ bundle: EventBundle) -> PlanEdit {
+        let covered = before.constraints.mealsDone
+        guard !covered.isEmpty else { return self }
+        var changed = false
+        let days: [PlanDay] = after.days.map { day in
+            let kept = (before.days.first { $0.date == day.date }?.meals ?? []).filter { meal in
+                meal.locationId != nil && covered.contains(MealSlot(date: day.date, kind: meal.kind))
+                    && !day.meals.contains { $0.kind == meal.kind }
+            }
+            guard !kept.isEmpty else { return day }
+            changed = true
+            var updated = day
+            // Stable, like Kotlin's sortedWith.
+            updated.entries = (day.entries + kept.map(PlanEntry.meal)).enumerated().sorted { a, b in
+                if a.element.start != b.element.start { return a.element.start < b.element.start }
+                if a.element.end != b.element.end { return a.element.end < b.element.end }
+                return a.offset < b.offset
+            }.map(\.element)
+            return updated
+        }
+        guard changed else { return self }
+        var updated = after
+        updated.days = days
+        return PlanEdit(before: before, after: updated, diff: PlanDiff.between(before, updated, bundle), notes: notes)
     }
 }
 

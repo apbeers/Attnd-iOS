@@ -84,10 +84,15 @@ as booleans, turns URL keys into path templates (`pathTemplate`: `events/{id}/bu
   `Retry-After` (default 60 s); an older server's 404 / 405 / 410 waits an hour; a network failure backs off
   60 s, doubling to 10 minutes, and keeps the lines. Debug mode ending sends the rest under its code.
 - **Error uploads** (`ErrorReportBuffer`, `uploadErrors`): a trigger record takes the crumbs since the last one
-  (`crumb: true`); records within 2 s (`LogCore.errorUploadDelay`) join the same upload (≤ 300 lines pending). The
-  hourly budget (`ErrorUploadBudget`, a sliding hour of send times) is stored in `log.errorUploads`; when it is spent
-  the upload is skipped (`logging.dropped`, `reason: "rate"`). A `429` sets a not-before time; a failed or rejected
-  upload is dropped (the error stays on disk in Recent Logs). An accepted one logs `logging.breadcrumbs`.
+  (`crumb: true`); records within 2 s (`LogCore.errorUploadDelay`) join the same burst (≤ 300 lines pending, the
+  newest kept). `ErrorReportBuffer.uploads` splits the burst into uploads of at most 51 entries
+  (`maxUploadEntries`): each error with its crumbs, consecutive errors packed while they fit whole; they go oldest
+  first, one after the other. Each upload is one of the hour's 20 (`ErrorUploadBudget`, a sliding hour of send
+  times, stored in `log.errorUploads`); what the hour can't take is skipped (`logging.dropped`, `reason: "rate"`,
+  `count` = the lines left). A `429` sets a not-before time and ends the burst; a failed upload ends it too (dropped,
+  the error stays on disk in Recent Logs); a rejected one (`413`, `400`) is dropped with `logging.upload.failed`
+  (warning, `error: "rejected"`; the `logging` category never triggers an upload) and the rest still go. An accepted
+  one logs `logging.breadcrumbs`.
 - Nothing logged inside an upload starts an error upload (`LogContext.isUploading`); uploads aren't logged as
   requests (only `logging.upload` / `logging.breadcrumbs`). v1 lines on disk are upgraded (`LogRecord.upgraded`).
 - `POST /api/v2/diagnostics/logs/` goes through `APIClient.postDiagnostics` (gzip by `Gzip`: raw DEFLATE with a
@@ -167,12 +172,7 @@ used for tracking.
 
 ## Differences from the shared rules
 
-- **Error uploads can exceed the server's 51 entries.** Several triggers within the 2 s debounce go out as one upload
-  of up to 300 lines; the server answers `413` to more than 51, and iOS drops that upload. Only a single error with
-  its crumbs is sure to arrive.
-- **A failed error upload is not retried** (Android keeps it): the budget keeps a crash loop small and the error stays
-  in Recent Logs.
-- **Signposts**: iOS also has `bundle_apply`, `bundle_save` and `search_index`, which only make sense with its
-  actor split.
+- **`perf_live_start_fail` has `limit`** (ActivityKit's limit on running activities) where Android has `denied`
+  (notifications not allowed): each platform's own way to fail.
 - **Crash reports** come from MetricKit when the system delivers them (kinds `crash`, `hang`, `cpu`, `disk_write`,
   `launch`; one report per request); no `anr`, `low_memory` or `exit` kinds.

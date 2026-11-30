@@ -22,7 +22,9 @@ there, so no section, chip or hint appears).
   a lossy entry list), `MySchedule` (`add` / `remove` / `move` / `setReminder` / `nearestReminder`,
   `organizerChanges` / `keepChange` / `fillFingerprints`, `rows` / `sectionRows` / `upNext` / `rows(on:)` / `clashes`
   / `span` / `suggestedTimes` / `date`, `migrate` / `absorb(legacy:)`, `mealsCovered` / `isFood` / `mealKind`,
-  `proposal(for:explicit:)`, `apply(_:source:)`, `dayPlan`, the static `placeIds` for the chip), `MyScheduleRow`,
+  `proposal(for:explicit:)`, `apply(_:source:)`, `dayPlan` (its `constraints.mealsDone` include `mealsCovered`), the
+  static `placeIds` for the chip), `PlanEdit.keepingScheduleMeals` (called by `PlanEditor.preview`: an edit of the day
+  view keeps its timed food places), `MyScheduleRow`,
   `MyScheduleChange` (its `metric` is a `UsageMetric`), `ScheduleProposal` (`pillText`, `title`), `ScheduleHistory`,
   `SchedulePreferences` (`planPreferences`, `constraints`), and `Planner.propose`. `MyScheduleTitle` holds "My
   Schedule" and the reminder words shared with the UI.
@@ -60,7 +62,8 @@ the current bundle when there is one; saved and flushed at once, then `PlanStore
   `titled` for detail toolbars through `HeartToolbarItem`, pinned trailing), `.sensoryFeedback(.selection)`; the toast
   is `UndoToastOverlay` over the tabs, in the touched pane on an unfolded iPhone Duo (`lastTouchX`). The filled heart
   is a `Menu` of `ScheduleEntryMenuItems` (clock, a `Picker` for Remind Me with `bell` / `bell.slash`,
-  `minus.circle` destructive Remove). "When?" is `scheduleTimeDialog` (a `confirmationDialog`; the walk from
+  `minus.circle` destructive Remove: `removeFromScheduleWithUndo` in `PlanStore.swift`, toast "X removed from My
+  Schedule", `MyScheduleTitle.removed`). "When?" is `scheduleTimeDialog` (a `confirmationDialog`; the walk from
   `WalkTime` within walking range). Words in `MyScheduleText` (same file). No `plus` / checkmark "added" icons remain.
 - **Schedule tab** (`ScheduleView.swift`): `MyScheduleSection` (ended rows at 0.5 opacity; `OrganizerChangeRow` with
   `exclamationmark.circle.fill` in orange; Find Another calls `assistant.proposeSwap(itemId)`), shown when
@@ -90,5 +93,5 @@ cards, marks, apply as My schedule edits), `LiveFollowTests` (reminders in the f
 
 ## Differences from the shared rules
 
-- None: iOS is the reference for these rules. Android's differences (meal breaks in proposals, the day view's meal
-  guard, the remove snackbar, screenshot mode, the share title) are in its doc.
+- None: iOS is the reference for these rules. Android's one difference (the heart in screenshot mode) is in its
+  doc.

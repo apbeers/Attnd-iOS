@@ -24,7 +24,7 @@ them. The app and the App Clip (the clip through its own `AttndClipWidgets` exte
 ## Files and types
 
 - `LiveFollowLogic.swift` (pure; tests `LiveFollowTests`): `LiveActivityPlanner` (`followDay`, `inputs`, `decision`,
-  `content`, `staleDate`, `urgent`, `emptyHint`), `LiveThemeMapping`, `ReminderPlanner`, `FollowPromptText`.
+  `content`, `decorate`, `staleDate`, `urgent`, `emptyHint`), `LiveThemeMapping`, `ReminderPlanner`, `FollowPromptText`.
   `FollowDay` (`dayStart`, `followsHearts`, `items`, `gatesOpen`, `startAt`, `endAt`, `places`, `eventItems`),
   `FollowPlace` (My schedule's timed places).
 - `LiveFollowController.swift`: the runtime (starts, updates, ends, push tokens, reminders, the "tap to follow"
@@ -40,8 +40,11 @@ them. The app and the App Clip (the clip through its own `AttndClipWidgets` exte
 ## How iOS does it
 
 - **One activity per event day** (`EventActivityAttributes.dayStart`); ActivityKit's 8 h limit makes it restart each
-  day. `followDay` still takes a `planned` set (tested by `testFollowDay_PlanWinsOverHearts`); the controller passes
-  none, so it follows My schedule, else the day.
+  day. It follows My schedule, else the day; there is no plan-first list (`follows_plan` stays decodable for an
+  activity an older build started).
+- **Running late** (`LiveActivityPlanner.decorate`, like Android's `LiveFollow.decorate`): while following My
+  schedule, `LiveAssist.runningLate` over My schedule's day view (`PlanStore.plan`) with the user's last position;
+  when its item is Next, `leave_by`, `late_state` and the walk minutes ("Leave now" / "Running late").
 - **Setting**: `EventPersonalState.followOnLockScreen` (nil = on, `AppState.followsOnLockScreen`). Options: "Follow on
   Lock Screen" and **Start Now** (a forced start). "Tell Me When I Arrive" (the `CLMonitor` venue circle) is gone; old
   `notifyOnArrival` / `arrivalPromptDay` values are ignored and `pref.venueMonitorKey` is deleted at launch.
@@ -93,8 +96,11 @@ them. The app and the App Clip (the clip through its own `AttndClipWidgets` exte
   - The views still draw "↗ 0.4 mi · 8 min walk" (VoiceOver "Northeast, 0.4 miles") when older content carries
     `next_point` / `next_distance`; current content never does.
 - **Reminders** (`ReminderPlanner`, scheduled as `UNNotificationRequest`s): category `attnd.reminder`,
-  `interruptionLevel = .timeSensitive`, only while `AppState.notificationsEnabled` (the notification opt-in) and the
-  permission allow alerts, never for an archived event. Local notifications carry `attnd_local` / `attnd_event` /
+  `interruptionLevel = .timeSensitive`, only while the event's reminders are on (`AppState.remindersOn`:
+  `EventPersonalState.reminders`, nil = Follow on Lock Screen; set by the assistant's `reminders(on)` and its setting
+  card, `AppState.setReminders`, which asks for the permission) and the permission allows alerts, never for an archived
+  event; items skipped in the activity get none. Each is a `UNNotificationRequest` at its time, so one whose time has
+  passed is never scheduled. Local notifications carry `attnd_local` / `attnd_event` /
   `attnd_item` (never `type`), so `PushPayload` ignores them; `AppDelegate` sends their taps to
   `LiveFollowController.handleNotificationTap`. At most 40 because iOS keeps at most 64 pending local notifications per
   app.
@@ -110,9 +116,6 @@ them. The app and the App Clip (the clip through its own `AttndClipWidgets` exte
 
 ## Differences from the shared rules
 
-- **Running late is not shown on the Live Activity**: the controller adds `leave_by` / `late_state` only when
-  `day.followsPlan`, which is never true since the follow uses My schedule; Android shows it while following My
-  schedule. The assistant's live hint still shows it.
-- **Reminders follow the notification opt-in** (`notificationsEnabled`), not Follow on Lock Screen; there is no
-  separate reminders setting.
-- **No late reminders**: a reminder whose time has passed is not scheduled (iOS delivers local notifications on time).
+None in behaviour. Platform mechanics: the Live Activity (scheduled start, "tap to follow" notification, Start Now,
+the stale note, a dismissed activity coming back on the next foreground visit) versus Android's Live Update are in
+Android's planner-and-live-update doc → Differences.

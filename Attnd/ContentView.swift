@@ -157,6 +157,7 @@ struct UpdateRequiredView: View {
                         .frame(maxWidth: 320)
                 }
                 .buttonStyle(.glassProminent)
+                .onTintForeground()
                 .controlSize(.large)
 
                 if !currentVersion.isEmpty {

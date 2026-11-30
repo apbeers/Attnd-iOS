@@ -84,12 +84,18 @@ enum DayRoutes {
         return (2...maxStops).contains(points.count) ? points : nil
     }
 
+    /// A service leg that can be shown (as the glance's route and Android `Walking.accept(route, straight)`): a
+    /// time above 0, a line of at least 2 points and `WalkTime.acceptsRoute` (longer than 0, ≤ 2.5 × the straight line).
+    static func accepts(_ route: LegRoute, straightMeters: Double) -> Bool {
+        !route.isEstimate && route.durationSeconds > 0 && route.points.count >= 2
+            && WalkTime.acceptsRoute(routeMeters: route.distanceMeters, straightMeters: straightMeters)
+    }
+
     /// `route` with service routes per leg (index = leg index; nil = keep the estimate).
     static func withServiceLegs(_ route: DayRoute, _ service: [LegRoute?]) -> DayRoute {
         var updated = route
         for (index, leg) in route.legs.enumerated() {
-            guard index < service.count, let candidate = service[index], !candidate.isEstimate,
-                  AssistantText.acceptsRoute(routeMeters: candidate.distanceMeters, straightMeters: leg.straightMeters) else { continue }
+            guard index < service.count, let candidate = service[index], accepts(candidate, straightMeters: leg.straightMeters) else { continue }
             updated.legs[index].route = candidate
         }
         return updated

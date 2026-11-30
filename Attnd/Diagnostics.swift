@@ -260,35 +260,55 @@ actor LogUploader {
     private var errorsNotBefore = Date.distantPast
 
     /// Production (spec §4): the records at warning or above noted since the last upload, each
-    /// with the breadcrumbs before it, in one anonymous upload (`reason: "error"`, anon_id and
-    /// session_id, no debug code). At most 20 an hour; a failed one is not retried.
+    /// with the breadcrumbs before it, as anonymous uploads of at most 51 entries (`reason: "error"`,
+    /// anon_id and session_id, no debug code; split by `ErrorReportBuffer.uploads`). Each upload is
+    /// one of the hour's 20; what the hour (or a 429) can't take, a rejected and a failed upload are
+    /// dropped, not retried.
     func uploadErrors() async {
         let records = LogCore.shared.takeErrorUpload()
         guard !records.isEmpty, !ScreenshotMode.isActive, LogCore.shared.uploadSession == nil else { return }
-        guard Date.now >= errorsNotBefore, LogCore.shared.spendErrorUpload() else {
-            AppLog.debug(.loggingDropped, "Error upload skipped (hourly limit)", ["count": .int(records.count), "reason": "rate"])
-            return
-        }
-        let encoder = JSONEncoder()
-        let lines = records.compactMap { try? encoder.encode($0) }
         let env = LogCore.shared.environment
         let header = LogUploadHeader(
             env: env.env, reason: "error", anonId: LogCore.shared.anonymousID, sessionId: env.sessionId,
             app: env.app, build: env.build, os: env.os, model: env.model, session: nil
         )
-        guard let body = header.body(lines: lines), let gzipped = Gzip.compress(body) else { return }
+        let uploads = ErrorReportBuffer.uploads(records)
+        for (index, upload) in uploads.enumerated() {
+            guard Date.now >= errorsNotBefore, LogCore.shared.spendErrorUpload() else {
+                let left = uploads[index...].reduce(0) { $0 + $1.count }
+                AppLog.debug(.loggingDropped, "Error upload skipped (hourly limit)", ["count": .int(left), "reason": "rate"])
+                return
+            }
+            guard await sendErrors(upload, header: header) else { return }
+        }
+    }
+
+    /// One error upload; false when the rest of the burst goes no further (a 429 or a failure).
+    private func sendErrors(_ records: [LogRecord], header: LogUploadHeader) async -> Bool {
+        let encoder = JSONEncoder()
+        let lines = records.compactMap { try? encoder.encode($0) }
+        guard let body = header.body(lines: lines), let gzipped = Gzip.compress(body) else { return true }
         let result = await LogContext.$isUploading.withValue(true) {
             await APIClient.shared.postDiagnostics("diagnostics/logs/", gzippedJSON: gzipped, diagSession: nil)
         }
         switch result {
         case .accepted:
-            AppLog.debug(.loggingBreadcrumbs, "Sent an error with \(records.count - 1) lines before it",
-                         ["count": .int(records.filter { $0.crumb == true }.count)])
+            let crumbs = records.filter { $0.crumb == true }.count
+            AppLog.debug(.loggingBreadcrumbs, "Sent \(records.count - crumbs) error(s) with \(crumbs) lines before them",
+                         ["count": .int(crumbs)])
+            return true
         case .retryAfter(let seconds):
             errorsNotBefore = Date.now.addingTimeInterval(seconds)
-        case .rejected, .failed:
+            return false
+        case .rejected(let status):
+            // The server can't use this upload (a 413 is too large): drop it, said in the logging
+            // category, which never starts an error upload itself.
+            AppLog.warning(.loggingUploadFailed, "Error upload rejected (\(status)), dropped",
+                           ["error": "rejected", "status": .int(status), "entries": .int(records.count)])
+            return true
+        case .failed:
             // Dropped: the error is still on disk (Recent Logs) and the budget keeps a loop small.
-            break
+            return false
         }
     }
 

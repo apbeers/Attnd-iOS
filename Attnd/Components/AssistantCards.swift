@@ -31,7 +31,8 @@ extension View {
     }
 }
 
-/// The card surface; with an event theme (API-023) a light wash of its secondary colour.
+/// The card surface; with an event theme (API-023) a light wash of its secondary colour (the server's
+/// `--color-brand-soft`, like Android).
 private struct BlockCardBackground: ViewModifier {
     let padding: CGFloat
 
@@ -46,7 +47,8 @@ private struct BlockCardBackground: ViewModifier {
                     .fill(Color(.secondarySystemGroupedBackground))
                     .overlay {
                         if let soft {
-                            RoundedRectangle(cornerRadius: 18).fill(soft.opacity(0.12))
+                            // Already at the wash strength (14 % light / 24 % dark, `ThemeContrast.softWash`).
+                            RoundedRectangle(cornerRadius: 18).fill(soft)
                         }
                     }
             }

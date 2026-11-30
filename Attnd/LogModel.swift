@@ -361,10 +361,15 @@ enum AnonymousID {
 
 /// The last records (breadcrumbs) and the lines waiting for the next error upload. Records at
 /// warning or above (not the logging system's own) start an upload of themselves plus up to 50
-/// records before them, each marked `crumb: true`; more within the debounce join the same upload.
+/// records before them, each marked `crumb: true`; more within the debounce join the same burst,
+/// which `uploads(_:)` splits into requests the server takes (≤ 51 entries each).
 struct ErrorReportBuffer: Sendable {
+    /// Most entries the server takes in one error upload: one error and the 50 crumbs before it
+    /// (attnd-web `diagnostics/ingest.py` `ERROR_UPLOAD_MAX`; more is a 413).
+    static let maxUploadEntries = LogCatalogue.breadcrumbs + 1
+
     var capacity = LogCatalogue.breadcrumbs
-    /// Most lines one upload carries (well under the server's 500).
+    /// Most lines one burst keeps (the newest), so a long burst costs a few uploads at most.
     var maxPending = 300
     private(set) var crumbs: [LogRecord] = []
     private(set) var pending: [LogRecord] = []
@@ -403,6 +408,27 @@ struct ErrorReportBuffer: Sendable {
     mutating func takePending() -> [LogRecord] {
         defer { pending.removeAll() }
         return pending
+    }
+
+    /// A burst's lines (oldest first) as the uploads the server takes (spec §4): each error with
+    /// the crumbs before it (the oldest cut past `maxEntries - 1`), consecutive errors packed into
+    /// one upload while it stays at `maxEntries` or fewer. Crumbs after the last error are dropped.
+    static func uploads(_ lines: [LogRecord], maxEntries: Int = maxUploadEntries) -> [[LogRecord]] {
+        let limit = max(1, maxEntries)
+        var uploads: [[LogRecord]] = []
+        var group: [LogRecord] = []
+        for line in lines {
+            group.append(line)
+            guard line.crumb != true else { continue }
+            if group.count > limit { group.removeFirst(group.count - limit) }
+            if let last = uploads.last, last.count + group.count <= limit {
+                uploads[uploads.count - 1].append(contentsOf: group)
+            } else {
+                uploads.append(group)
+            }
+            group = []
+        }
+        return uploads
     }
 }
 

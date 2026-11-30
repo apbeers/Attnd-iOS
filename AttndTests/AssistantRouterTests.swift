@@ -159,3 +159,90 @@ extension Array {
     /// Kotlin `single()`: the only element, nil otherwise.
     var single: Element? { count == 1 ? first : nil }
 }
+
+/// The router's search (`AssistantSearch`) on the shared search fixture: the same cases as `EventSearchTests`'
+/// testShared… and Android `EventSearchTest` (shared…), so the router reads time words as the search sheet does.
+final class AssistantSearchSharedTests: XCTestCase {
+
+    private static func date(_ iso: String) -> Date {
+        guard let d = ISO8601DateFormatter().date(from: iso) else { fatalError("bad fixture date \(iso)") }
+        return d
+    }
+
+    /// "Night Fest", Sat Nov 14 10:00 – Sun Nov 15 22:00 in America/Chicago; now Sat 1:00 PM.
+    private let now = date("2026-11-14T13:00:00-06:00")
+
+    private let shared: EventBundle = {
+        let event = Event(
+            id: 50, name: "Night Fest", eventCode: "NF26", description: "", address: "",
+            startTime: date("2026-11-14T10:00:00-06:00"),
+            endTime: date("2026-11-15T22:00:00-06:00"),
+            timeZoneIdentifier: "America/Chicago"
+        )
+        func item(_ id: Int, _ name: String, _ start: String, _ end: String, location: Int? = nil, locationName: String? = nil) -> ScheduleItem {
+            ScheduleItem(id: id, name: name, startTime: date(start), endTime: date(end), locationId: location, locationName: locationName)
+        }
+        let schedule = [
+            item(101, "Sun Stage Warmup", "2026-11-14T12:00:00-06:00", "2026-11-14T14:00:00-06:00", location: 201, locationName: "Sun Stage"),
+            item(102, "Early Set", "2026-11-14T14:00:00-06:00", "2026-11-14T15:00:00-06:00"),
+            item(103, "Night Owl Set", "2026-11-14T23:30:00-06:00", "2026-11-15T00:45:00-06:00"),
+            item(104, "Brunch", "2026-11-15T12:30:00-06:00", "2026-11-15T13:30:00-06:00"),
+            item(105, "Éclair Talk", "2026-11-15T18:00:00-06:00", "2026-11-15T19:00:00-06:00"),
+            item(106, "Eclipse Talk", "2026-11-15T18:00:00-06:00", "2026-11-15T19:00:00-06:00"),
+            item(10, "Zed", "2026-11-15T20:00:00-06:00", "2026-11-15T21:00:00-06:00"),
+            item(9, "Zed", "2026-11-15T20:00:00-06:00", "2026-11-15T21:00:00-06:00"),
+            item(111, "Afterparty", "2026-11-16T01:00:00-06:00", "2026-11-16T02:00:00-06:00"),
+        ]
+        return EventBundle(event: event, categories: ["Food", "Stages"],
+                           locations: [Location(id: 201, name: "Sun Stage", snippet: "", category: "Stages")],
+                           schedule: schedule, notifications: [])
+    }()
+
+    private func ids(_ query: String) -> [String] {
+        AssistantSearch.search(shared, query, now: now).map { "\($0.kind)\($0.id)" }
+    }
+
+    private func items(_ query: String) -> Set<Int> {
+        Set(AssistantSearch.search(shared, query, now: now).filter { $0.kind == .schedule }.map(\.id))
+    }
+
+    func testWeekdayAbbreviationThatIsAWord() {
+        XCTAssertEqual(ids("sun stage"), ["schedule101", "location201"])
+        XCTAssertEqual(items("sunday"), [104, 105, 106, 9, 10])
+    }
+
+    func testDayWordsMatchTheStartDay() {
+        XCTAssertEqual(items("saturday"), [101, 102, 103])
+        XCTAssertEqual(items("tonight"), [103])
+        XCTAssertEqual(items("sunday 12:30am"), [])
+        XCTAssertEqual(items("saturday 11:30pm"), [103])
+    }
+
+    func testTimeWordsOfOneKindAreAlternatives() {
+        XCTAssertEqual(items("now next"), [101, 102])
+        XCTAssertEqual(items("saturday sunday"), [101, 102, 103, 104, 105, 106, 9, 10])
+        XCTAssertEqual(items("12:30pm 6pm"), [101, 104, 105, 106])
+    }
+
+    func testClockTimes() {
+        XCTAssertEqual(items("midnight"), [103])
+        XCTAssertEqual(items("12:30"), [101, 103, 104])
+        XCTAssertEqual(items("12:30pm"), [101, 104])
+        XCTAssertEqual(items("2p"), [102])
+        XCTAssertEqual(items("2 p.m."), [102])
+        XCTAssertEqual(items("2 pm"), [102])
+        XCTAssertEqual(items("1:30pm"), [101])
+        XCTAssertEqual(items("1am"), [111])
+    }
+
+    func testTieBreakKindThenNormalisedTitleThenId() {
+        XCTAssertEqual(ids("talk"), ["schedule105", "schedule106"])
+        XCTAssertEqual(ids("zed"), ["schedule9", "schedule10"])
+    }
+
+    func testEventCodeWeighsLikeTheName() {
+        let results = AssistantSearch.search(shared, "nf26", now: now)
+        XCTAssertEqual(results.map { "\($0.kind)\($0.id)" }, ["event50"])
+        XCTAssertEqual(results.first?.score, 12)
+    }
+}

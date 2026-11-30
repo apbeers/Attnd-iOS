@@ -6,6 +6,7 @@ owns:
   - "Attnd/Models.swift"
   - "Attnd/APIClient.swift"
   - "Attnd/ThemeColors.swift"
+  - "Attnd/ThemeContrast.swift"
   - "Attnd/ScreenLayout.swift"
   - "Attnd/ScreenLayoutViews.swift"
   - "Attnd/TabLayout.swift"
@@ -54,8 +55,9 @@ roles, status pills, swipe to dismiss, the in-app banner) are in
 - **App state** (`ScreenLayoutViews.swift`): `AppState.screenLayouts` (nil in screenshot mode),
   `screenFactsState(now:)` (`modelAvailable` = `hasAssistant`, plan and likes = My schedule not empty),
   `screenSections(_:now:subject:facts:)`, `layoutSections(_:)`, `scheduleTabLayout`, `placesTabLayout`,
-  `placesUpdateBanner(on:)`. The place detail sets `withinWalk` from the attendee's distance (≤ 8,000 m,
-  `LocationsView.swift`).
+  `placesUpdateBanner(on:)`. The place detail sets `withinWalk` from the attendee's distance
+  (`ScreenFacts.withinWalk(distanceMeters:)`: ≤ 8,000 m, "here" included; `LocationsView.swift`; test
+  `testWithinWalkFromTheDistance`, Android's same case); the other screens have no subject at a distance.
 - **The one renderer**: `ComponentView` / `ScreenComponentView` (`ScreenLayoutViews.swift`, drawing with the
   assistant's `Components/` library) for Home and chat components; the detail screens (`ScheduleItemDetailView`,
   `LocationDetailView`), `EventInfoView`, Options' event rows and the map overlay draw each resolved section with their
@@ -74,9 +76,14 @@ roles, status pills, swipe to dismiss, the in-app banner) are in
   makes a light / dark `UIColor`; `AppState.tintColor` (theme primary, else `accentHex`; nil = the asset
   `AccentColor`, `#431F86` / `#9D7BEA`, the same in the App Clip's asset catalog), `themeSoftColor`,
   `themeHighlightColor`, `liveActivityAccentHex`, `liveActivityTheme` (`LiveThemeMapping`). `.eventTheme(_:)` sets the
-  `.tint` (TabView, glass prominent buttons, links) and the environment values `themeSoft` (a 12 % wash on
-  `blockCardBackground`, `Components/AssistantCards.swift`) and `themeHighlight` (progress bars). Screenshot mode: no
-  theme, no accent.
+  `.tint` (TabView, glass prominent buttons, links) and the environment values `onTint` (`AppState.onTintColor`:
+  text on the filled tint, white or ink `#120F22` per mode by the WCAG rule, `ThemeContrast.onColor` in
+  `ThemeContrast.swift`, from the tint's hex or the brand's; applied with `onTintForeground()` on every prominent
+  button, the selected category chip and the map's cluster count), `themeSoft` (the wash on `blockCardBackground`,
+  `Components/AssistantCards.swift`: the secondary at 14 % light / 24 % dark over the card, `ThemeContrast.softWash`,
+  the server's `--color-brand-soft`, as on Android) and `themeHighlight` (progress bars). Tests
+  `ComponentTests.testThemeOnColorFollowsTheWCAGRule` (Android `ThemeTest`'s cases). Screenshot mode: no theme, no
+  accent (the brand purple; text on it still follows the rule, so ink on the dark mode's `#9D7BEA`).
 - **Status pills** (`ContentView.swift`): `EventStatusBadgeKind.all` (ids `ended` / `refresh` / `instant`, text from
   `LastUpdatedText.badgeTitle`), drawn by `eventStatusBanners` in a `GlassEffectContainer`. On the list tabs (Places,
   Schedule, Updates, Flyer) they take a top safe-area inset of `EventStatusBadgeKind.reservedTopHeight` (36 pt per
@@ -93,11 +100,8 @@ roles, status pills, swipe to dismiss, the in-app banner) are in
 
 ### Differences from the shared rules
 
-- **Text on the tint** is left to the system (SwiftUI picks the label colour on a tinted control) rather than
-  computed with the WCAG on-colour rule; the server already adjusts each theme primary so white or ink reads on it.
-  There are no container colours to fill, so nothing else needs an on-colour.
-- **Pills reserve space** on the list tabs (above) so they never cover the first row; on Android they overlay.
-- `within_walk` is set only on the place detail (the only screen with a subject at a distance).
+- **No container colours**: SwiftUI has no Material-style container roles, so iOS sets the tint, the on-tint colour,
+  the wash and the highlight only; Android also fills Material's containers from the theme.
 
 ## Tickets (parked)
 

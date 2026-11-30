@@ -17,7 +17,7 @@ owns:
 | `pref.showUserLocation` | Map blue-dot toggle |
 | `pref.notificationsEnabled` | Push opt-in; changes are sent with `POST devices/` |
 | `pref.pushToken` | Last APNs token (hex) |
-| `pref.event.<id>` | Per event: My schedule (`mySchedule`: entries with times, reminders, fingerprints, source, reason), the planner's preferences (`plannerPreferences`), check-offs (`checkedOff`) and the hearts that mirror it, when Updates was last seen, the dismissed update banner, dismissed urgent announcements, Follow on Lock Screen, skipped Live Activity items (`EventPersonalState` JSON; older builds' `notifyOnArrival` / `arrivalPromptDay` are ignored) |
+| `pref.event.<id>` | Per event: My schedule (`mySchedule`: entries with times, reminders, fingerprints, source, reason), the planner's preferences (`plannerPreferences`), check-offs (`checkedOff`) and the hearts that mirror it, when Updates was last seen, the dismissed update banner, dismissed urgent announcements, Follow on Lock Screen, reminders on / off (`reminders`, nil = as Follow on Lock Screen), skipped Live Activity items (`EventPersonalState` JSON; older builds' `notifyOnArrival` / `arrivalPromptDay` are ignored) |
 | `pref.onboardingSeen` | The onboarding cards were shown (or skipped) once |
 | `pref.plan.<id>` | Older builds: the planner's stored plan; absorbed into My schedule once (one list §6) and deleted |
 | `pref.previewEventId` | API-026: the event this device is the organizer's preview phone for (the `changes/` long-poll) |

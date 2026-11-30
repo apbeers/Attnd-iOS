@@ -569,6 +569,8 @@ struct EventPersonalState: Codable, Hashable, Sendable {
     var followOnLockScreen: Bool? = nil
     /// Schedule items skipped in the Live Activity ("Skip").
     var skippedItems: Set<Int> = []
+    /// Reminders before My schedule's entries: nil = the default (on while following on the Lock Screen).
+    var reminders: Bool? = nil
     /// My schedule (iOS, Nov 21, 2026): nil until the event's likes and plan were migrated
     /// (`AppState.loadPersonalState`). The hearted sets above mirror its entries.
     var mySchedule: MySchedule? = nil
@@ -581,7 +583,7 @@ struct EventPersonalState: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case heartedLocations, heartedScheduleItems, updatesSeenAt, dismissedUpdateBannerId
-        case dismissedUrgentIds, followOnLockScreen, skippedItems, mySchedule, plannerPreferences, checkedOff
+        case dismissedUrgentIds, followOnLockScreen, skippedItems, reminders, mySchedule, plannerPreferences, checkedOff
     }
 
     init(from decoder: Decoder) throws {
@@ -593,6 +595,7 @@ struct EventPersonalState: Codable, Hashable, Sendable {
         dismissedUrgentIds = c.lenient(Set<Int>.self, .dismissedUrgentIds) ?? []
         followOnLockScreen = c.lenient(Bool.self, .followOnLockScreen)
         skippedItems = c.lenient(Set<Int>.self, .skippedItems) ?? []
+        reminders = c.lenient(Bool.self, .reminders)
         mySchedule = c.lenient(MySchedule.self, .mySchedule)
         plannerPreferences = c.lenient(SchedulePreferences.self, .plannerPreferences)
         checkedOff = c.lenient(Set<Int>.self, .checkedOff) ?? []

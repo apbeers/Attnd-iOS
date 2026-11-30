@@ -3,6 +3,7 @@ paths:
   - "Attnd/Models.swift"
   - "Attnd/APIClient.swift"
   - "Attnd/ThemeColors.swift"
+  - "Attnd/ThemeContrast.swift"
   - "Attnd/ScreenLayout.swift"
   - "Attnd/ScreenLayoutViews.swift"
   - "Attnd/TabLayout.swift"

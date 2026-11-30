@@ -95,6 +95,11 @@ struct ResolvedTurn: Hashable, Sendable {
 
 enum AssistantModel {
     static let maxItems = 12
+    /// Tool calls per turn (shared assistant §8, Android's `AssistantTools.MAX_ROUNDS`); later calls get `noMoreToolCalls`.
+    static let maxToolCalls = 4
+    /// Errors per tool before it answers "Error: stop calling …" without running (Android `MAX_ERRORS`).
+    static let maxToolErrors = 2
+    static let noMoreToolCalls = "Error: no more tool calls for this request; answer in words now."
 
     /// ≤ 12 items: when the keywords contain time words, the schedule items matching only those
     /// (not ended, by start) first; then the any-token matches of the keywords, then what's on now

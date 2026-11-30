@@ -208,6 +208,24 @@ final class ScreenLayoutTests: XCTestCase {
         XCTAssertFalse(late.contains("urgent"), "urgent only for 12 h")
     }
 
+    func testWithinWalkFromTheDistance() throws {
+        XCTAssertFalse(ScreenFacts.withinWalk(distanceMeters: nil))
+        XCTAssertTrue(ScreenFacts.withinWalk(distanceMeters: 0), "here counts")
+        XCTAssertTrue(ScreenFacts.withinWalk(distanceMeters: 8_000))
+        XCTAssertFalse(ScreenFacts.withinWalk(distanceMeters: 8_000.5))
+        XCTAssertFalse(ScreenFacts.withinWalk(distanceMeters: .nan))
+        XCTAssertFalse(ScreenFacts.withinWalk(distanceMeters: -1))
+        let place = try XCTUnwrap(bundle.locations.first { $0.coordinate != nil })
+        let l = try layouts(#"{"screens": {"place_detail": {"sections": [{"type": "header", "when": "within_walk"}, {"type": "directions", "when": "not:within_walk"}]}}}"#)
+        var near = state
+        near.withinWalk = ScreenFacts.withinWalk(distanceMeters: 120)
+        var far = state
+        far.withinWalk = ScreenFacts.withinWalk(distanceMeters: 12_000)
+        XCTAssertTrue(ScreenFacts.place(place, bundle, near).contains("within_walk"))
+        XCTAssertEqual(types(ScreenLayout.resolve(.placeDetail, layouts: l, facts: ScreenFacts.place(place, bundle, near))), ["header"])
+        XCTAssertEqual(types(ScreenLayout.resolve(.placeDetail, layouts: l, facts: ScreenFacts.place(place, bundle, far))), ["directions"])
+    }
+
     func testNowPlayingNeedsAPinnedPlace() {
         var s = state
         s.now = PlannerFixture.sat("11:30") // Juniper Lane on the Main Stage

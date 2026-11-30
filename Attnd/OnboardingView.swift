@@ -92,6 +92,7 @@ struct OnboardingView: View {
                         .frame(maxWidth: 320)
                 }
                 .buttonStyle(.glassProminent)
+                .onTintForeground()
                 .controlSize(.large)
                 .padding(.bottom, 12)
             }

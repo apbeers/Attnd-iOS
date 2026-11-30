@@ -1,35 +1,31 @@
 // AssistantController.swift
 // Attnd (app + App Clip)
 //
-// The event assistant at runtime behind the plan page (the floating "My plan" button over every
-// tab, AssistantView.swift / PlanView.swift, rules in PlanPage.swift and PlanDock.swift; iOS,
-// planner_view_spec Nov 19, 2026 — only with Apple Intelligence's on-device model; Android keeps
-// the plan tab spec's My plan tab; the assistant spec's router, blocks, actions, edits, undo and
-// live rules are unchanged and shared):
+// The event assistant at runtime behind the Ask Attnd chat (AssistantView.swift; iOS, Nov 21,
+// 2026: one continuous chat in a full-screen cover, which replaced the plan page and its dock;
+// only with Apple Intelligence's on-device model; the assistant spec's router, blocks, actions,
+// edits, undo and live rules are shared with Android):
 //
-//   - The page: `pageOpen` (a full-screen cover over the tabs) and `pagePath` (its own stack:
-//     items tapped on the page push their detail there). Links and notifications close it
-//     (`closePage`) so the item's tab is in view; a new proposal opens it so its preview shows.
-//   - Phones show only the last answer (`answer`) in a small pane above the text box; wide
-//     windows (iPhone Duo unfolded) add a chat column with this session's turns (`transcript`,
-//     in memory, ≤ 30).
-//   - Turns: no Search / Ask / Plan toggle. Every typed turn goes through `PlanProposals.swap`, the
-//     rule-based `AssistantRouter` or — when `AssistantFlow.path` says so — the on-device
-//     model (`EventAssistant.assistantTurn`, streamed; any
-//     error or invalid output → the router's answer, `AssistantModel.resolve`).
-//   - Search results' inline actions ("Add to plan", "Plan around this"; `PlanDock`) become
-//     proposals like typed edits (`addToPlan`, `planAround`).
+//   - The cover: `pageOpen` and `pagePath` (its own stack: items tapped in the chat push their
+//     detail there). Links and notifications close it (`closePage`) so the item's tab is in view;
+//     a new proposal opens it so its card shows.
+//   - The chat: `transcript` (≤ 40 turns, stored per event, `ChatTranscript`); `answer` is the
+//     turn being worked on (the model's, while it runs) and the last one added.
+//   - Turns: no Search / Ask / Plan toggle. Every typed turn goes through `PlanProposals.swap`,
+//     `PlanProposals.sequence`, the rule-based `AssistantRouter` or — when `AssistantFlow.path`
+//     says so — the on-device model (`EventAssistant.assistantTurn`, streamed; any error or
+//     invalid output → the router's answer, `AssistantModel.resolve`).
+//   - "Add to plan" / "Plan around this" (`PlanDock`) become proposals like typed edits
+//     (`addToPlan`, `planAround`).
 //   - Plan edits (router or model, pick chips, like clash, shared plan links) are not applied at
-//     once: they become `proposal` (PlanProposal.swift), previewed in the timeline (suggested /
-//     crossed-out rows, diff pill). An option row, the pill's Apply or a typed "do it" / "the
-//     second one" applies it (`ActionDispatcher`, as the person's own choice) and shows the
-//     Undo pill for ~8 s (`undoPill`; "undo" typed works too, ≤ 20 versions in `PlanStore`).
-//   - Everything else (questions, search, why-not, now/next, settings, likes) is the **answer
-//     card** (`answer`, the last turn only, its blocks compact above the input bar). The model's
-//     conversation history is kept as before (`pref.assistantConversation.<id>`).
+//     once: they become `proposal` (PlanProposal.swift), shown as a card in the chat. An option,
+//     its Apply or a typed "do it" / "the second one" applies it (`ActionDispatcher`, as the
+//     person's own choice) and shows the Undo pill for ~8 s (`undoPill`; "undo" typed works too).
+//     The model's conversation history is kept as before (`pref.assistantConversation.<id>`).
 //   - Live (§6): position samples while a screen tracks the location (never a new permission
 //     prompt) → auto check-off, skipped items; running late, gap fillers, organizer changes and
-//     the day's recap → `live` (`LiveHintRules`), shown in the timeline.
+//     the day's recap → `live` (`LiveHintRules`), shown at the top of the chat (`hintChip`,
+//     `dismissSkipped`).
 //
 // Logging: `assistant.turn` / `assistant.block` / `assistant.action`, `plan.edit` /
 // `plan.undo`, `live.running_late` / `live.checkoff`, `share.created` / `share.opened` (never
@@ -236,6 +232,11 @@ final class AssistantController {
             case .cancel:
                 clearProposal()
                 AppLog.debug(.uiAction, "Plan proposal dismissed", ["name": "proposal_cancel"])
+                return
+            case .invalid(let message):
+                // "option 5" of 3: say so and keep the proposal.
+                record(Turn(id: nextId, input: text, blocks: [.text(message)]))
+                nextId += 1
                 return
             case .none:
                 clearProposal()
@@ -860,11 +861,16 @@ final class AssistantController {
             return .done(message: on ? "Following your day on the Lock Screen." : "Stopped following on the Lock Screen.",
                          blocks: [.setting(action.name.key)])
         case .reminders, .notifications:
-            // On iPhone reminders come with the notification opt-in (and its permission).
+            // Reminders are their own per-event setting (live-follow §8, like Android); both need the permission.
             let on = action.bool("on") != false
             let name = action.name
             Task { [weak self] in
-                let ok = await appState.setNotificationsEnabled(on)
+                let ok: Bool
+                if name == .reminders {
+                    ok = await appState.setReminders(on)
+                } else {
+                    ok = await appState.setNotificationsEnabled(on)
+                }
                 if on && !ok {
                     self?.show(nil, [.text("Notifications are off for Attnd. Allow them in Settings → Attnd → Notifications to turn this on.")])
                 }

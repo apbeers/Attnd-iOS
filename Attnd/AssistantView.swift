@@ -1,24 +1,22 @@
 // AssistantView.swift
 // Attnd (app + App Clip)
 //
-// The plan page's frame (planner_view_spec, iOS, Nov 19, 2026; it replaced the snapping plan
-// panel). Only with Apple Intelligence's on-device model (`AppState.hasAssistant`); without it
-// (and in screenshot mode) the floating search button and sheet instead.
+// Ask Attnd's frame and chat (iOS, Nov 21, 2026: one continuous chat; it replaced the plan page
+// and its dock). Only with Apple Intelligence's on-device model (`AppState.hasAssistant`); without
+// it (and in screenshot mode) the floating search button and sheet instead.
 //   - Closed: the floating Liquid Glass "Ask Attnd" button (`sparkles`, bottom-trailing on every
-//     tab) with a small peek of the plan ("Next: Juniper Lane · 11:00 AM · Main Stage",
+//     tab) with a small peek of what is next ("Next: Juniper Lane · 11:00 AM · Main Stage",
 //     `PlanDock.summaryLine`).
 //   - Open: a full-screen cover (`PlanPageHost`, presented by ContentView) with its own
-//     navigation stack (`AssistantController.pagePath`: cards tapped on the page push the item's
-//     normal detail; Back returns to the plan) and a Close button.
-//   - Phones (compact width): the plan page (PlanView.swift) with the dock on the keyboard: the
-//     small pane (search results while typing — the previous ones stay until the next are ready —
-//     with "Add to plan" / "Plan around this", or the last answer card), the proposal pill (with
-//     "Also fill this gap?" after a Remove), the Undo pill, the bottom bar (PlanView.swift) and
-//     the glass text box "Change your plan or search…", the only control. No chat transcript.
-//   - Wide windows (iPhone Duo unfolded, regular width): side by side — a chat column (this
-//     session's turns with their blocks, the dock) on the leading side and the plan page on the
-//     trailing side, one controller for both; split on the fold by `PanePair` (ArrangementView on
-//     iOS 27.1+), at the top of the cover only.
+//     navigation stack (`AssistantController.pagePath`: cards tapped in the chat push the item's
+//     normal detail; Back returns to the chat) and a Close button.
+//   - The chat (`PlanChatView`): live hints at the top (running late, the recap, gap fillers,
+//     skipped items), Your Day before the first turn, the turns with their components, the
+//     working line, a pending change as a proposal card with Apply / Cancel, the Undo pill, and
+//     the follow-up chips and composer as the scroll view's bottom inset.
+//   - Wide windows (iPhone Duo unfolded, regular width): the chat and the last component it
+//     showed (or the planning board) side by side, one controller for both; split on the fold
+//     by `PanePair`, at the top of the cover only.
 // There is no Search / Ask / Plan toggle: the app picks the path of every turn.
 
 import SwiftUI
@@ -274,6 +272,12 @@ private struct PlanChatView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
+                    // Running late, the recap, gap fillers and skipped items (assistant spec §6).
+                    let live = assistant.live
+                    if live.runningLate != nil || live.recapReady || !live.gaps.isEmpty || !live.skipped.isEmpty {
+                        LiveHintsView(live: live)
+                            .id("live")
+                    }
                     if assistant.transcript.isEmpty && assistant.answer == nil {
                         ComponentView(component: Component(type: "my_day"))
                     }
@@ -376,6 +380,87 @@ private struct PlanChatView: View {
     }
 }
 
+/// The live hints at the top of the chat (as Android's `PlanChat`): the running-late card with its
+/// chips, the day's recap once today's plan has ended, and the gap fillers' lines with their chips
+/// and the skipped items' chips (each with a dismiss button). Chips apply at once with Undo
+/// (`hintChip`). Nothing when there is none (organizer changes show in My schedule).
+private struct LiveHintsView: View {
+    let live: LiveHints
+
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        let assistant = appState.assistant
+        VStack(alignment: .leading, spacing: 12) {
+            if let late = live.runningLate {
+                RunningLateCard(late: late)
+            }
+            if live.recapReady {
+                ComponentView(component: ComponentCatalogue.component(.summary("recap")))
+            }
+            if !live.gaps.isEmpty || !live.skipped.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(live.gaps.enumerated()), id: \.offset) { _, gap in
+                        Text(gap.text)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 8) {
+                            ForEach(Array(live.gaps.enumerated()), id: \.offset) { _, gap in
+                                Button(gap.chip.label) { assistant.hintChip(gap.chip) }
+                                    .buttonStyle(.bordered)
+                                    .buttonBorderShape(.capsule)
+                                    .controlSize(.small)
+                            }
+                            ForEach(Array(live.skipped.enumerated()), id: \.offset) { _, chip in
+                                HStack(spacing: 2) {
+                                    Button(chip.label) { assistant.hintChip(chip) }
+                                        .buttonStyle(.bordered)
+                                        .buttonBorderShape(.capsule)
+                                        .controlSize(.small)
+                                    Button("Dismiss", systemImage: "xmark") { assistant.dismissSkipped(chip) }
+                                        .labelStyle(.iconOnly)
+                                        .buttonStyle(.borderless)
+                                        .controlSize(.small)
+                                        .accessibilityLabel("Dismiss \(chip.label)")
+                                }
+                            }
+                        }
+                    }
+                    .scrollIndicators(.hidden)
+                    .scrollClipDisabled()
+                }
+            }
+        }
+    }
+}
+
+/// "Leave now for X · 8 min walk" (or "You can't make X in time") with its chips.
+private struct RunningLateCard: View {
+    let late: RunningLate
+
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        let cantMake = late.state == .cantMakeIt
+        VStack(alignment: .leading, spacing: 8) {
+            Label(late.text, systemImage: "exclamationmark.triangle.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(cantMake ? AnyShapeStyle(.red) : AnyShapeStyle(.tint))
+            if !late.chips.isEmpty {
+                ChipRow(chips: late.chips.enumerated().map { ChipItem(id: String($0.offset), label: $0.element.label) }) { item in
+                    guard let index = Int(item.id), index < late.chips.count else { return }
+                    appState.assistant.hintChip(late.chips[index])
+                }
+            }
+        }
+        .blockCardBackground()
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.updatesFrequently)
+    }
+}
+
 /// The thin working line: a spinning ring and the current stage ("Searching…", "Adding Taco Row…").
 private struct WorkingLine: View {
     let text: String
@@ -464,6 +549,7 @@ private struct ProposalCard: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.borderedProminent)
+                .onTintForeground()
             }
             Button("Cancel", systemImage: "xmark", role: .cancel) {
                 assistant.clearProposal()

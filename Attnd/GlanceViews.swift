@@ -491,7 +491,7 @@ struct ScheduleEntryMenuItems: View {
         }
         .pickerStyle(.menu)
         Button(MyScheduleText.remove, systemImage: "minus.circle", role: .destructive) {
-            appState.removeFromSchedule(target)
+            appState.removeFromScheduleWithUndo(target)
         }
     }
 }

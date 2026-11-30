@@ -552,7 +552,7 @@ private struct ClusterBadge: View {
             Text("\(count)")
                 .font(.subheadline.bold())
                 .monospacedDigit()
-                .foregroundStyle(.white)
+                .onTintForeground(fallback: .white) // white or ink on the tint (WCAG)
                 .frame(minWidth: 36, minHeight: 36)
                 .padding(.horizontal, 4)
                 .background(Circle().fill(.tint))

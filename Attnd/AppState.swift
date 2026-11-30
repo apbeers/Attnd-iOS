@@ -1272,7 +1272,7 @@ final class AppState {
                       ["status": .string(granted ? "granted" : "denied"), "asked": true])
         notificationsEnabled = granted
         registerForRemoteNotifications()
-        // Reminders before hearted items follow the opt-in.
+        // Reminders need the permission this may have just granted.
         liveFollowNeedsUpdate()
         await syncDevice()
         return granted
@@ -1750,6 +1750,29 @@ final class AppState {
         personal.followOnLockScreen = on
         savePersonalState()
         liveFollowNeedsUpdate()
+    }
+
+    /// Reminders before My schedule's entries for this event (shared live-follow §8, like Android's
+    /// `PlanStore.reminders`): the user's choice, else on while following on the Lock Screen. They
+    /// also need the notification permission; the organizer's notifications (`notificationsEnabled`)
+    /// are a separate switch.
+    var remindersOn: Bool {
+        personal.reminders ?? followsOnLockScreen
+    }
+
+    /// The assistant's `reminders(on)` and its setting card. Turning them on asks for the
+    /// notification permission when it isn't decided; returns false when it was denied.
+    @discardableResult
+    func setReminders(_ on: Bool) async -> Bool {
+        guard currentEvent != nil else { return false }
+        let granted = on ? await Self.requestNotificationAuthorization() : true
+        AppLog.debug(.uiAction, "Reminders \(on ? "on" : "off")", ["name": .string(on ? "reminders_on" : "reminders_off")])
+        if personal.reminders != on {
+            personal.reminders = on
+            savePersonalState()
+        }
+        liveFollowNeedsUpdate()
+        return granted
     }
 
     /// "Skip" in the Live Activity: it moves on to the item after this one.

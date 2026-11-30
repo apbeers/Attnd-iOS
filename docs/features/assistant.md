@@ -40,19 +40,19 @@ history: [`../Attnd-Web/docs/shared/my-schedule.md`](../../../Attnd-Web/docs/sha
 | Registry, check, dispatcher | `ActionName`, `ActionRegistry`, `ActionDispatcher`, `ActionExecutor` (`AssistantActions.swift`; the executor is `AssistantController`) |
 | Blocks, block JSON, validator | `AssistantBlock`, `BlockJSON`, `BlockValidator` (`AssistantBlockModel.swift`, `AssistantJSON.swift`) |
 | Component catalogue | `ComponentCatalogue` (`Component.swift`); renderer `ComponentView` (`AssistantBlockView.swift`), screen components through `ScreenComponentView` (`ScreenLayoutViews.swift`); cards and blocks in `Components/AssistantCards.swift`, `Components/AssistantBlocks.swift` |
-| Router | `AssistantRouter.route`, `scheduleCommand`, `resolve`, `searchBlocks` (`AssistantRouter.swift`); search helpers `AssistantSearch.swift` |
+| Router | `AssistantRouter.route`, `scheduleCommand`, `resolve`, `searchBlocks` (`AssistantRouter.swift`); search helpers `AssistantSearch.swift` (the shared search rules as `EventSearch` reads them: time words, event days `searchDays`, weights, tie-breaks; cases in `AssistantSearchSharedTests`) |
 | Paths, done lines, transcript | `AssistantFlow` (`path`, `looksForeign`, `doneLine`), `ChatTranscript`, `SharedPlans`, `LiveHintRules` (`AssistantFlow.swift`) |
 | Memory | `ConversationContext` (`ConversationContext.swift`), stored in `AssistantConversation` (`AssistantModel.swift`) |
 | Model prompt, budget, assembly | `AssistantModel.toolPrompt` / `budget` / `assemble` / `answerText` / `namedEntities` / `showBlock` / `toolAction`, `TokenBudget` (`AssistantModel.swift`) |
 | Model session and tools | `EventAssistant.assistantTurn`, `AssistantSessionStore` (`EventAssistant.swift`) |
 | Proposals, replies, swap, sequence | `PlanProposal`, `PlanPreview`, `ProposalReply`, `PlanProposals` (`PlanProposal.swift`); inline "Add to plan" / "Plan around this" and the button's peek: `PlanDock` (`PlanDock.swift`) |
 | Plan ops, diff, versions | `PlanOp`, `PlanDiff`, `PlanVersionKind`, `PlanOpJSON` (`PlanEditing.swift`) |
-| Day routes | `DayRoutes`, `LegRoute` (`DayRoute.swift`); `DayRouteProvider` (`DayRouteProvider.swift`) |
+| Day routes | `DayRoutes`, `LegRoute` (`DayRoute.swift`; a service leg counts only with a time, ≥ 2 points and `WalkTime.acceptsRoute`: `DayRoutes.accepts`); `DayRouteProvider` (`DayRouteProvider.swift`) |
 | Live help | `LiveAssist` (`LiveAssist.swift`) |
 | Why not | `WhyNot` (`WhyNot.swift`) |
 | Share codec, group plans | `PlanShare`, `GroupPlan` (`PlanShare.swift`); links, QR and the share card: `SharedPlanLink`, `PendingSharedPlan`, `ShareCard` (`Components/ShareCard.swift`) |
 | Controller | `AssistantController` (`AssistantController.swift`), owned by `AppState` (`appState.assistant`) |
-| Chat UI | `PlanPageHost`, `PlanChatView`, `FloatingPlanButton` (`AssistantView.swift`) |
+| Chat UI | `PlanPageHost`, `PlanChatView`, `LiveHintsView`, `FloatingPlanButton` (`AssistantView.swift`) |
 
 ## Who gets it
 
@@ -69,8 +69,9 @@ floating search button and search sheet. The App Clip is the same app and gets t
 - A fresh session's prompt gets `TokenBudget.freshPrompt` (window − fixed − reply) with EVENT INFO and CONVERSATION; a
   kept session's prompt has neither (its transcript holds the turns) and gets what is left of the window.
 - The ten tools are Foundation Models `Tool`s with `@Generable` arguments; the tool hub records calls, writes, shown
-  components and errors per tool (two errors stop that tool). There is no cap on the number of calls beyond the model's
-  own. `GenerationOptions.temperature` 0.2.
+  components and errors per tool (`AssistantModel.maxToolErrors` = 2 stop that tool). At most
+  `AssistantModel.maxToolCalls` = 4 calls a turn (the shared cap, also in the instructions): later calls answer
+  `noMoreToolCalls` ("Error: no more tool calls for this request; answer in words now."). `GenerationOptions.temperature` 0.2.
 - The response streams (`stream`) only so the working line can follow the tool calls; the text and components appear
   together when the turn is done (`ThinkingRing`: a small angular-gradient ring in the event tint, about 1 s a turn;
   Reduce Motion: still, gently pulsing; the stage text cross-fades).
@@ -88,6 +89,13 @@ floating search button and search sheet. The App Clip is the same app and gets t
 - **`PlanChatView`**: Your Day (`ComponentView(component: Component(type: "my_day"))`) until the first turn; turns slide
   in (Reduce Motion: fade); the working line (`AssistantController.stage`, "Thinking…" then the router's or tools'
   stage) and done line (`Turn.status`, shown as "✓ Added Taco Row"); no follow-up chips before the first turn.
+- **Proposals**: a typed reply goes through `ProposalReply` (the shared word lists); an option that isn't there
+  ("option 5" of 3) adds "There are only 3 options." to the chat and keeps the proposal.
+- **Live hints** at the top of the chat (`LiveHintsView`, from `AssistantController.live`, refreshed once a minute while
+  the cover is shown): the running-late card (`RunningLateCard`: the text, red when you can't make it, and its chips), the
+  day's recap (the `summary` `recap` component) once today's plan has ended, then the gap fillers' lines with their chips
+  and the skipped items' chips, each with a dismiss button (`dismissSkipped`). Chips go through `hintChip` (applied at
+  once with Undo). Nothing is shown when there is none.
 - **Scrolling**: the composer and chips are the scroll view's bottom `safeAreaInset`; `defaultScrollAnchor(.bottom)`
   for the initial offset and size changes; no wrapper around the chat (a `ReservedRegionAvoiding` / GeometryReader
   wrapper put the composer under the keyboard), so the system keeps the inset above the keyboard and the home
@@ -129,15 +137,6 @@ critical questions in every run; the full router run with `ATTND_ASSISTANT_EVAL=
 ## Differences from the shared rules
 
 - **Session and native tools** instead of Android's JSON protocol: the model keeps its own transcript, so kept-session
-  prompts carry no CONVERSATION or EVENT INFO, and the call count is the model's (Android caps at 4). Why: Foundation
-  Models has sessions and tool calling; ML Kit doesn't.
-- **No live hints in the chat**: `LiveHintRules` runs in `AssistantController.live` (auto check-off, the
-  `live.running_late` log) but no view shows running late, gap fillers or skipped chips in the chat; running late
-  reaches the attendee as the Live Activity's Leave now (`LiveFollowController`). Why: they lived in the plan page's
-  timeline, removed with it; the chat has no place for them yet.
-- **No follow-up chips before the first turn** (Android shows the event's plan request examples).
-- **Share links also on dev**: `PlanShare.linkHosts` reads attnd.app, www.attnd.app and dev.attnd.app, and links are
-  built for the server in use (`ServerSwitch.linkHost`). Why: dev events link to the dev server.
-- **`ProposalReply`** also takes "y", "n", "not now", "keep it" and number words ("option two"); an out-of-range
-  option is not a reply (Android answers "There are only N options." and keeps the proposal).
+  prompts carry no CONVERSATION or EVENT INFO, and a context overflow retries in a new session (Android restarts the
+  turn with a shorter prompt). Why: Foundation Models has sessions and tool calling; ML Kit doesn't.
 - **The QR code** is Core Image (`CIFilter.qrCodeGenerator`).

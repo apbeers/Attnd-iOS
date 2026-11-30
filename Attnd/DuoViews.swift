@@ -432,6 +432,7 @@ struct TabletopOfferCard: View {
                     appState.tabletopAtEventMode = true
                 }
                 .buttonStyle(.glassProminent)
+                .onTintForeground()
                 Button("Not Now") { appState.tabletopModeOffered = true }
                     .buttonStyle(.glass)
             }
@@ -658,6 +659,7 @@ private struct FlyerPlacesMap: View {
                                         if selected == id {
                                             Button(location.name) { fly(to: location) }
                                                 .buttonStyle(.glassProminent)
+                                                .onTintForeground()
                                                 .controlSize(.small)
                                         } else {
                                             Button(location.name) { fly(to: location) }

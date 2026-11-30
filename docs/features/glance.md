@@ -88,8 +88,4 @@ and `DisplayLogicTests` (the place disclosure, `PlaceWalkMap`).
 
 ## Differences from the shared rules
 
-- **Whole numbers in distances** use the locale's grouping ("1,200 km"), through `formatted(.number)`.
-- **Urgent clock skew**: an urgent announcement sent up to 5 min in the future still counts
-  (`UpdatesInbox.urgent`).
-- **Route acceptance** needs a route length > 0 (`WalkTime.acceptsRoute`), and the straight line counts as at least
-  1 m.
+None.

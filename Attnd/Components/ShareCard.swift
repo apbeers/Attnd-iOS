@@ -130,6 +130,7 @@ struct ShareCard: View {
                         Label(shareTitle, systemImage: "square.and.arrow.up")
                     }
                     .buttonStyle(.borderedProminent)
+                    .onTintForeground()
                 }
             }
         }

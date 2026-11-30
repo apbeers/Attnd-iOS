@@ -268,7 +268,7 @@ private struct LiveFollowSection: View {
         } header: {
             Text("Lock Screen")
         } footer: {
-            Text("Shows what's on now and next from your schedule (or the whole event's) on the Lock Screen and in the Dynamic Island, from 2 hours before your first item.")
+            Text("Shows what's on now and next from your schedule (or the whole event's) on the Lock Screen and in the Dynamic Island, from 2 hours before your first item, plus a reminder before each item in your schedule unless you turned reminders off.")
         }
         .onAppear { refreshToken += 1 }
         .onChange(of: scenePhase) { _, phase in

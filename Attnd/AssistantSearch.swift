@@ -232,7 +232,8 @@ enum AssistantSearch {
     static func parse(_ query: String, vocabulary: Set<String> = []) -> Query {
         var rest = fold(query)
         var clocks: [PlanClock] = []
-        rest = Rx.replace(#"(?<![\w:])(\d{1,2})(?::([0-5]\d))?\s*([ap])\.?\s?m\.?(?![\w])"#, rest) { g in
+        // 3pm, 3 pm, 3:30pm, 3:30 p.m., 12am, 3p, 3 a
+        rest = Rx.replace(#"(?<![\w:])(\d{1,2})(?::([0-5]\d))?\s*([ap])(?:\.?\s?m)?\.?(?![\w])"#, rest) { g in
             guard let hour = Int(g[1]), (1...12).contains(hour) else { return g[0] }
             let minute = Int(g[2]) ?? 0
             let pm = g[3] == "p"
@@ -241,9 +242,14 @@ enum AssistantSearch {
             return " "
         }
         rest = Rx.replace(#"(?<![\w:])([01]?\d|2[0-3]):([0-5]\d)(?![\w:])"#, rest) { g in
+            // An hour of 1–12 without am/pm is both halves of the day (12:30 = 00:30 and 12:30).
             let hour = Int(g[1]) ?? 0, minute = Int(g[2]) ?? 0
-            clocks.append(PlanClock(hour: hour, minute: minute))
-            if (1...11).contains(hour) { clocks.append(PlanClock(hour: hour + 12, minute: minute)) }
+            if (1...12).contains(hour) {
+                clocks.append(PlanClock(hour: hour % 12, minute: minute))
+                clocks.append(PlanClock(hour: hour % 12 + 12, minute: minute))
+            } else {
+                clocks.append(PlanClock(hour: hour, minute: minute))
+            }
             return " "
         }
         rest = Rx.replace(#"(?<![\w])noon(?![\w])"#, rest) { _ in clocks.append(PlanClock(hour: 12, minute: 0)); return " " }
@@ -287,76 +293,84 @@ enum AssistantSearch {
 
     // MARK: Time matching
 
-    /// Android `TimeMatcher`, in the event's zone.
+    /// Android `TimeMatcher`, in the event's zone (shared search rules): words of one kind are alternatives and
+    /// every kind present must hold (`tonight` is a kind of its own); day words and `tonight` look at the day an
+    /// item starts on; a clock time is checked on every one of `eventDays` (`searchDays`): in progress then, or
+    /// starting in [t, t + 30 min).
     struct TimeMatcher {
         let filter: TimeFilter
         let calendar: Calendar
         let now: Date
         let eventDays: [PlanDate]
         let today: PlanDate
-        let namedDays: Set<PlanDate>?
 
         init(_ filter: TimeFilter, timeZone: TimeZone, now: Date, eventDays: [PlanDate]) {
             self.filter = filter
             calendar = PlanCalendar.calendar(timeZone)
             self.now = now
             self.eventDays = eventDays
-            let today = PlanDate(now, in: calendar)
-            self.today = today
-            if filter.days.isEmpty {
-                namedDays = nil
-            } else {
-                var days = Set<PlanDate>()
-                for day in filter.days {
-                    switch day {
-                    case .today: days.insert(today)
-                    case .tomorrow: days.insert(today.adding(days: 1))
-                    case .weekday(let weekday):
-                        let matching = eventDays.filter { $0.weekday == weekday }
-                        if matching.isEmpty {
-                            if let next = (0...6).map({ today.adding(days: $0) }).first(where: { $0.weekday == weekday }) { days.insert(next) }
-                        } else {
-                            days.formUnion(matching)
-                        }
-                    }
-                }
-                namedDays = days
-            }
+            today = PlanDate(now, in: calendar)
         }
 
         func matches(_ item: ScheduleItem) -> Bool {
             if filter.isEmpty { return true }
             guard let start = item.startTime, let end = ScheduleTiming.effectiveEnd(of: item) else { return false }
+            let startDay = PlanDate(start, in: calendar)
             if filter.now || filter.next {
                 let isNow = start <= now && end > now
                 let isNext = start > now && start <= now.addingTimeInterval(AssistantSearch.upNextWindow)
                 if !((filter.now && isNow) || (filter.next && isNext)) { return false }
             }
             if filter.tonight {
-                let local = calendar.dateComponents([.hour], from: start)
-                if PlanDate(start, in: calendar) != today || (local.hour ?? 0) < AssistantSearch.tonightStartsHour { return false }
+                let hour = calendar.component(.hour, from: start)
+                if startDay != today || hour < AssistantSearch.tonightStartsHour { return false }
+            }
+            if !filter.days.isEmpty {
+                let onDay = filter.days.contains { day in
+                    switch day {
+                    case .today: return startDay == today
+                    case .tomorrow: return startDay == today.adding(days: 1)
+                    case .weekday(let weekday): return startDay.weekday == weekday
+                    }
+                }
+                if !onDay { return false }
             }
             if !filter.clocks.isEmpty {
-                let days = namedDays ?? (filter.tonight ? [today] : Set(eventDays))
-                let atClock = days.contains { day in
+                let atClock = eventDays.contains { day in
                     filter.clocks.contains { clock in
                         let moment = day.at(clock, in: calendar)
                         let inProgress = start <= moment && end > moment
-                        let soonAfter = start >= moment && start <= moment.addingTimeInterval(AssistantSearch.clockWindow)
+                        let soonAfter = start >= moment && start < moment.addingTimeInterval(AssistantSearch.clockWindow)
                         return inProgress || soonAfter
                     }
                 }
                 if !atClock { return false }
-            } else if let namedDays {
-                let overlaps = namedDays.contains { day in
-                    let dayStart = day.at(.midnight, in: calendar)
-                    let dayEnd = day.adding(days: 1).at(.midnight, in: calendar)
-                    return start < dayEnd && end > dayStart
-                }
-                if !overlaps { return false }
             }
             return true
         }
+    }
+
+    /// The days a clock time is checked on (Android `TimeMatcher.searchDays`): the event's start date to its end
+    /// date (at most 31 days), plus every day a schedule item starts on, in the event's zone, sorted.
+    static func searchDays(_ bundle: EventBundle) -> [PlanDate] {
+        let calendar = PlanCalendar.calendar(bundle.event.timeZone)
+        var days = Set<PlanDate>()
+        if let start = bundle.event.startTime {
+            let first = PlanDate(start, in: calendar)
+            var last = bundle.event.endTime.map { PlanDate($0, in: calendar) } ?? first
+            if last < first { last = first }
+            var day = first
+            var count = 0
+            while day <= last && count < PlanCalendar.maxEventDays {
+                days.insert(day)
+                day = day.adding(days: 1)
+                count += 1
+            }
+        }
+        for item in bundle.schedule {
+            if let start = item.startTime { days.insert(PlanDate(start, in: calendar)) }
+        }
+        return days.sorted()
     }
 
     // MARK: Search
@@ -412,7 +426,7 @@ enum AssistantSearch {
         }
         let event = bundle.event
         result.append(Candidate(kind: .event, id: event.id, title: event.name, fields: [
-            field(event.name, weightPrimary), field(event.eventCode, weightSecondary),
+            field(event.name, weightPrimary), field(event.eventCode, weightPrimary),
             field(event.address, weightSecondary), field(event.description, weightTertiary),
         ]))
         return result
@@ -424,7 +438,7 @@ enum AssistantSearch {
         for candidate in candidates { for field in candidate.fields { vocabulary.formUnion(field.words) } }
         let parsed = parse(query, vocabulary: vocabulary)
         if parsed.isEmpty { return [] }
-        let matcher = TimeMatcher(parsed.time, timeZone: bundle.event.timeZone, now: now, eventDays: PlanCalendar.eventDays(bundle, now: now))
+        let matcher = TimeMatcher(parsed.time, timeZone: bundle.event.timeZone, now: now, eventDays: searchDays(bundle))
         var results: [Result] = []
         for candidate in candidates {
             if parsed.isTimeOnly && candidate.kind != .schedule { continue }
@@ -445,7 +459,8 @@ enum AssistantSearch {
             if ea != eb { return !ea }
             if a.score != b.score { return a.score > b.score }
             if a.kind != b.kind { return a.kind < b.kind }
-            let ta = a.title.lowercased(), tb = b.title.lowercased()
+            // The normalised title ("Éclair" before "Eclipse"), then the numeric id (shared search rules).
+            let ta = normalize(a.title), tb = normalize(b.title)
             if ta != tb { return ta < tb }
             return a.id < b.id
         }
@@ -697,7 +712,6 @@ enum AssistantText {
     // MARK: Walking (Android `Walking`)
 
     static let nearbyMeters = 8_000.0
-    static let maxRouteRatio = 2.5
 
     /// The straight line × 1.2 at 1.3 m/s, whole seconds.
     static func estimateSeconds(_ straightMeters: Double) -> Int {
@@ -717,10 +731,6 @@ enum AssistantText {
 
     /// "8 min walk".
     static func walk(_ seconds: Int) -> String { "\(duration(seconds)) walk" }
-
-    static func acceptsRoute(routeMeters: Double, straightMeters: Double) -> Bool {
-        routeMeters.isFinite && routeMeters >= 0 && (straightMeters < 1 || routeMeters <= straightMeters * maxRouteRatio)
-    }
 
     // MARK: Relative start (Android `RelativeTime.relativeStart`)
 

@@ -136,6 +136,12 @@ final class AssistantExtrasTests: XCTestCase {
         XCTAssertEqual(DayRoutes.legText(upgraded.legs[0], .imperial, locale: enUS), "4 min walk · 0.2 mi")
         XCTAssertTrue(upgraded.legs[1].route.isEstimate)
         XCTAssertEqual(Array(upgraded.legs.dropFirst()), Array(route.legs.dropFirst()))
+        // A service leg without a time or a line keeps the estimate (Android AssistantExtrasTest.dayRoute has the same).
+        let unusable = DayRoutes.withServiceLegs(route, [
+            LegRoute(distanceMeters: 300, durationSeconds: 0, points: [mainStage, panther], isEstimate: false),
+            LegRoute(distanceMeters: 300, durationSeconds: 240, points: [mainStage], isEstimate: false),
+        ])
+        XCTAssertEqual(unusable.legs, route.legs)
         // Only checked-off items (the recap).
         XCTAssertEqual(DayRoutes.of(plan, bundle, only: [109, 102, 103])?.stops.map(\.locationId), [1, 2])
         XCTAssertNil(DayRoutes.of(plan, bundle, date: saturday.adding(days: 1)))

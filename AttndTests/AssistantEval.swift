@@ -245,6 +245,11 @@ struct AssistantEvalRunner {
                 out.path = "proposal_reply"
                 out.proposalApplied = "cancelled"
                 return done(out, input: text, turn: nil)
+            case .invalid(let message):
+                // As the app (and Android's eval): say so and keep the proposal.
+                out.path = "proposal_reply"
+                out.blocks = [.text(message)]
+                return done(out, input: text, turn: nil)
             case .none:
                 c.proposal = nil
             }

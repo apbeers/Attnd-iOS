@@ -63,3 +63,4 @@ work now; this log says when and why it became so. Platform-wide decisions are i
 - 2026-11-27 · [iPhone Duo](features/iphone-duo.md) · Every two-pane screen uses one container, `PanePair` (SwiftUI `ArrangementView` on iOS 27.1+, a plain row on iOS 26).
 - 2026-11-27 · [CI/CD](ci.md) · A release to `main` submits for App Review only when asked (the `submit_for_review` input or `APP_REVIEW_SUBMIT=true`), and Claude may submit when the owner asks.
 - 2026-11-27 · [iPhone Duo](features/iphone-duo.md) · The `IOS27_SDK` compile flag is removed, because the app always builds with the iOS 27.2 SDK.
+- 2026-11-29 · [API notes](api-notes.md) · Text on the filled tint follows the WCAG on-colour rule (white or ink `#120F22`) instead of the system's white, and the card wash is 14 % light / 24 % dark (was 12 %), to match the server and Android.

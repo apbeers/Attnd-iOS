@@ -128,6 +128,21 @@ final class PlanStore {
 // MARK: - Planner actions
 
 extension AppState {
+    /// The filled heart's Remove from My Schedule: removes it, with an Undo toast (a menu item gives
+    /// no other feedback; same as Android).
+    func removeFromScheduleWithUndo(_ target: SearchTarget) {
+        guard currentEvent != nil, isInSchedule(target) else { return }
+        let name: String?
+        switch target {
+        case .scheduleItem(let id): name = schedule.first { $0.id == id }?.name
+        case .location(let id): name = location(id: id)?.name
+        default: name = nil
+        }
+        removeFromSchedule(target)
+        guard !isInSchedule(target) else { return }
+        showUndo(MyScheduleTitle.removed(name)) { [weak self] in _ = self?.undoScheduleChange() }
+    }
+
     static let nothingFitsMessage = "Nothing on the schedule fits that. Try another day or fewer limits."
     static let alreadyInScheduleMessage = "Everything that fits is already in your schedule."
 

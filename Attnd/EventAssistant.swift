@@ -160,7 +160,7 @@ final class AssistantSessionStore {
             as s12 or l3 in the text, and no filler like "Anything else?". \
             "Music, food, then more music" or "X then Y" is a plan: call plan_day. \
             "My plan", "itinerary" and "agenda" mean My schedule. If a tool returns an error, fix \
-            the call and try once more.
+            the call and try once more. At most \(AssistantModel.maxToolCalls) tool calls, then answer.
             """
         }
         current = session
@@ -203,9 +203,15 @@ actor AssistantToolHub {
         return text
     }
 
+    /// The call count (≤ `AssistantModel.maxToolCalls` a turn, as Android): nil, or the refusal for a call past it.
+    private func counted() -> String? {
+        calls += 1
+        return calls > AssistantModel.maxToolCalls ? answer(AssistantModel.noMoreToolCalls) : nil
+    }
+
     /// Reads: lines in the prompt's ITEMS format.
     func read(_ tool: String, _ argument: String) -> String {
-        calls += 1
+        if let refused = counted() { return refused }
         guard let ctx else { return answer("No event.") }
         let bundle = ctx.bundle
         switch tool {
@@ -256,9 +262,9 @@ actor AssistantToolHub {
 
     /// Writes: validated now (an error goes back to the model), run after the turn.
     func write(_ name: ActionName, _ params: JSONObject) -> String {
-        calls += 1
+        if let refused = counted() { return refused }
         guard let ctx else { return answer("No event.") }
-        if errors[name.key, default: 0] >= 2 { return answer("Error: stop calling \(name.key) for this request; answer in words.") }
+        if errors[name.key, default: 0] >= AssistantModel.maxToolErrors { return answer("Error: stop calling \(name.key) for this request; answer in words.") }
         switch AssistantModel.toolAction(name, params, ctx) {
         case .success(let action):
             actions.append(action)
@@ -277,8 +283,9 @@ actor AssistantToolHub {
     }
 
     func show(_ type: String, _ ids: [String], _ title: String) -> String {
-        calls += 1
+        if let refused = counted() { return refused }
         guard let ctx else { return answer("No event.") }
+        if errors["show", default: 0] >= AssistantModel.maxToolErrors { return answer("Error: stop calling show for this request; answer in words.") }
         guard let block = AssistantModel.showBlock(type, ids: ids, title: title, ctx) else {
             errors["show", default: 0] += 1
             return answer("Error: can't show \(type) with those ids. Components: \(AssistantModel.showTypes).")
@@ -289,7 +296,7 @@ actor AssistantToolHub {
     }
 
     func plan(_ request: String) -> String {
-        calls += 1
+        if let refused = counted() { return refused }
         let trimmed = request.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return answer("Error: say what the plan is about.") }
         actions.append(.planMake(trimmed))

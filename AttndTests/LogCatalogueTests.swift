@@ -158,6 +158,63 @@ final class LogCatalogueTests: XCTestCase {
         XCTAssertTrue(buffer.pending.isEmpty)
     }
 
+    func testErrorUploads_BusyBurstSplitsIntoUploadsTheServerTakes() {
+        var buffer = ErrorReportBuffer()
+        var seq = 0
+        // Six errors, each after 50 lines: 306 lines kept (300), never one upload over 51.
+        for _ in 0..<6 {
+            for _ in 0..<50 { seq += 1; buffer.note(record(seq: seq)) }
+            seq += 1
+            XCTAssertTrue(buffer.note(record(seq: seq, level: .error, event: .netRequestFailed)))
+        }
+        let lines = buffer.takePending()
+        XCTAssertEqual(lines.count, 300)
+        let uploads = ErrorReportBuffer.uploads(lines)
+        XCTAssertEqual(ErrorReportBuffer.maxUploadEntries, 51)
+        XCTAssertEqual(uploads.count, 6)
+        XCTAssertTrue(uploads.allSatisfy { $0.count <= 51 })
+        // Each upload ends with its error, everything before it is a crumb.
+        for upload in uploads {
+            XCTAssertNil(upload.last?.crumb)
+            XCTAssertTrue(upload.dropLast().allSatisfy { $0.crumb == true })
+        }
+        XCTAssertEqual(uploads.last?.count, 51)
+        XCTAssertEqual(uploads.first?.count, 45)  // the oldest 6 lines were cut from the burst
+        XCTAssertEqual(uploads.flatMap { $0 }.map(\.seq), lines.map(\.seq))
+    }
+
+    func testErrorUploads_SmallErrorsShareAnUploadWhileItFits() {
+        var buffer = ErrorReportBuffer()
+        var seq = 0
+        // Errors with 20 lines before each: two fit in 51 (21 + 21), the third starts a new upload.
+        for _ in 0..<3 {
+            for _ in 0..<20 { seq += 1; buffer.note(record(seq: seq)) }
+            seq += 1
+            buffer.note(record(seq: seq, level: .warning))
+        }
+        let uploads = ErrorReportBuffer.uploads(buffer.takePending())
+        XCTAssertEqual(uploads.map(\.count), [42, 21])
+        XCTAssertEqual(uploads[0].filter { $0.crumb != true }.map(\.seq), [21, 42])
+    }
+
+    func testErrorUploads_OversizedGroupKeepsTheNewestCrumbs() {
+        var lines: [LogRecord] = (1...60).map { seq in
+            var line = record(seq: seq)
+            line.crumb = true
+            return line
+        }
+        lines.append(record(seq: 61, level: .error))
+        var trailing = record(seq: 62)
+        trailing.crumb = true
+        lines.append(trailing)
+        let uploads = ErrorReportBuffer.uploads(lines)
+        XCTAssertEqual(uploads.count, 1)
+        XCTAssertEqual(uploads[0].count, 51)
+        XCTAssertEqual(uploads[0].first?.seq, 11)
+        XCTAssertEqual(uploads[0].last?.seq, 61)
+        XCTAssertTrue(ErrorReportBuffer.uploads([trailing]).isEmpty)
+    }
+
     func testErrorUploadBudget_TwentyAnHour() {
         var budget = ErrorUploadBudget()
         let start = Date(timeIntervalSince1970: 1_800_000_000)
@@ -181,6 +238,9 @@ final class LogCatalogueTests: XCTestCase {
         XCTAssertEqual(AnonymousID.resolve(storedId: "not hex", storedMonth: "2026-11", now: november) { "bbbbbbbbbbbbbbbb" }.id,
                        "bbbbbbbbbbbbbbbb")
         XCTAssertEqual(AnonymousID.monthEnd(after: november), Date(timeIntervalSince1970: 1_796_083_200))  // 2026-12-01 UTC
+        // UTC, whatever the device's zone (the same instants as Android's LoggingTest.envAndAnonId).
+        XCTAssertEqual(AnonymousID.month(of: Date(timeIntervalSince1970: 1_796_083_199)), "2026-11")
+        XCTAssertEqual(AnonymousID.month(of: Date(timeIntervalSince1970: 1_796_099_400)), "2026-12")  // Nov 30, 22:30 Chicago
         for _ in 0..<50 { XCTAssertTrue(LogContext.isHex16(LogContext.randomHex16())) }
         XCTAssertNotEqual(LogContext.randomHex16(), LogContext.randomHex16())
     }

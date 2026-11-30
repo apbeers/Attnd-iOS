@@ -114,6 +114,13 @@ final class GlanceTests: XCTestCase {
         XCTAssertEqual(DistanceText.spoken(meters: 1_234, imperial: false, locale: us), "1.2 kilometers")
     }
 
+    /// Shared with Android (`GeoTest.wholeNumbersUseTheLocaleGrouping`): whole numbers use the locale's grouping.
+    func testDistance_WholeNumbersUseGrouping() {
+        XCTAssertEqual(plain(DistanceText.text(meters: 1_200_000, imperial: false, locale: us)), "1,200 km")
+        XCTAssertEqual(plain(DistanceText.text(meters: 1_243 * 1609.344, imperial: true, locale: us)), "1,243 mi")
+        XCTAssertEqual(plain(DistanceText.text(meters: 1_200_000, imperial: false, locale: de)), "1.200 km")
+    }
+
     func testDistance_RegionUnits() {
         XCTAssertTrue(DistanceText.usesImperial(Locale(identifier: "en_US")))
         XCTAssertTrue(DistanceText.usesImperial(Locale(identifier: "en_GB")))
@@ -199,6 +206,17 @@ final class GlanceTests: XCTestCase {
         let none = WalkRoute.make(locationId: 1, origin: plaza, destination: destination,
                                   routePoints: nil, routeSeconds: nil, routeMeters: nil)
         XCTAssertTrue(none.isEstimate)
+
+        // Shared with Android (`WalkingTest`): a zero-length route (or one with no time) is no route; the
+        // straight line counts as at least 1 m.
+        XCTAssertTrue(WalkRoute.make(locationId: 1, origin: plaza, destination: destination,
+                                     routePoints: [plaza, destination], routeSeconds: 720, routeMeters: 0).isEstimate)
+        XCTAssertTrue(WalkRoute.make(locationId: 1, origin: plaza, destination: destination,
+                                     routePoints: [plaza, destination], routeSeconds: 0, routeMeters: 965.6).isEstimate)
+        XCTAssertFalse(WalkTime.acceptsRoute(routeMeters: 0, straightMeters: 1000))
+        XCTAssertFalse(WalkTime.acceptsRoute(routeMeters: 0, straightMeters: 0))
+        XCTAssertTrue(WalkTime.acceptsRoute(routeMeters: 2.5, straightMeters: 0.5))
+        XCTAssertFalse(WalkTime.acceptsRoute(routeMeters: 40, straightMeters: 0.5))
     }
 
     func testRouteCache_ReusedWithin50Meters() {
@@ -294,6 +312,27 @@ final class GlanceTests: XCTestCase {
         // Older than 24 h: no banner, still unread.
         let later = date("2026-11-15T12:00:01-06:00")
         XCTAssertNil(UpdatesInbox.banner(updates, seenAt: nil, dismissedId: nil, now: later))
+        // Shared with Android (`GlanceTest`): exactly 24 h after it was sent is over.
+        XCTAssertNil(UpdatesInbox.banner(updates, seenAt: nil, dismissedId: nil, now: date("2026-11-15T12:00:00-06:00")))
+        XCTAssertEqual(UpdatesInbox.banner(updates, seenAt: nil, dismissedId: nil, now: date("2026-11-15T11:59:59-06:00"))?.id, 2)
+    }
+
+    /// Shared with Android (`ScreenPartsTest`, `LiveFollowTest`): the newest urgent one of the last 12 h that wasn't
+    /// dismissed; a send time less than 5 min in the future (clock skew) still counts.
+    func testUnread_UrgentWindowAndClockSkew() {
+        func urgent(_ id: Int, _ sent: String) -> AppNotification {
+            AppNotification(id: id, title: "Urgent \(id)", sendTime: date(sent), priority: .urgent)
+        }
+        let list = [urgent(1, "2026-11-14T09:00:00-06:00"), urgent(2, "2026-11-14T13:00:00-06:00"),
+                    urgent(3, "2026-11-14T01:00:00-06:00"),
+                    AppNotification(id: 4, title: "Normal", sendTime: date("2026-11-14T13:30:00-06:00")),
+                    urgent(5, "2026-11-14T14:10:00-06:00")]
+        XCTAssertEqual(UpdatesInbox.urgent(list, dismissed: [], now: now)?.id, 2)
+        XCTAssertEqual(UpdatesInbox.urgent(list, dismissed: [2], now: now)?.id, 1)
+        XCTAssertNil(UpdatesInbox.urgent(list, dismissed: [1, 2], now: now))
+        XCTAssertEqual(UpdatesInbox.urgent(list + [urgent(7, "2026-11-14T14:04:59-06:00")], dismissed: [], now: now)?.id, 7)
+        XCTAssertNil(UpdatesInbox.urgent([urgent(8, "2026-11-14T14:05:00-06:00")], dismissed: [], now: now))
+        XCTAssertNil(UpdatesInbox.urgent([urgent(9, "2026-11-14T02:00:00-06:00")], dismissed: [], now: now))
     }
 
     func testUnread_SeenMarkCoversServerClockAhead() {

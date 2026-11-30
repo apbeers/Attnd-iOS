@@ -52,5 +52,4 @@ never in screenshot mode; everything on the device.
 
 ## Differences from the shared rules
 
-None in behaviour. `Planner.swift`'s doc comment for rule 11 still lists older reason wording ("You liked this", "Because you like
-  <tag>"); the code returns the shared wording.
+None in behaviour. Android also offers the planner while Gemini Nano is still downloading (its doc says why).

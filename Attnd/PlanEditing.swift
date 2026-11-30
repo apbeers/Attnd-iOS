@@ -184,7 +184,7 @@ enum PlanEditor {
         for id in pinnedByOps where noted.insert(id).inserted && !after.itemIds.contains(id) && c.pinned.contains(id) {
             notes.append("\(name(id)) doesn't fit your plan")
         }
-        return PlanEdit(before: plan, after: after, diff: PlanDiff.between(plan, after, bundle), notes: notes)
+        return PlanEdit(before: plan, after: after, diff: PlanDiff.between(plan, after, bundle), notes: notes).keepingScheduleMeals(bundle)
     }
 
     /// The replacement for a like / tag replace in its slot, or nil.

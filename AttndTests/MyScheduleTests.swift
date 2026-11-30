@@ -272,4 +272,48 @@ final class MyScheduleTests: XCTestCase {
         XCTAssertEqual(MySchedule.placeIds(heartedLocations: [30], heartedItems: [1, 3], schedule: schedule), [10, 30])
         XCTAssertEqual(MySchedule.placeIds(heartedLocations: [], heartedItems: [], schedule: schedule), [])
     }
+
+    func testEditsOfMyScheduleKeepItsFoodPlaces() {
+        // The day view of My schedule (Taco Row at lunch) edited: the re-solve plans no other lunch
+        // (the slot is covered) and the person's lunch place stays, so Apply neither moves nor removes it.
+        var s = MySchedule()
+        for id in [101, 105, 114] { s.add(.scheduleItem(id)) }
+        s.add(.location(6), at: PlannerFixture.sat("12:15"))
+        var preferences = SchedulePreferences()
+        preferences.meals = [.lunch, .dinner]
+        let day = s.dayPlan(bundle, preferences: preferences, now: now)!
+        XCTAssertEqual(day.constraints.mealsDone, s.mealsCovered(bundle))
+        let likes = LikeSet(locations: s.placeIds, scheduleItems: s.itemIds)
+        let edit = PlanEditor.preview(day, [.pace(.relaxed)], bundle, likes, now: now)
+        let lunches = edit.after.days.flatMap(\.meals).filter { $0.kind == .lunch }
+        XCTAssertEqual(lunches.map(\.locationId), [6])
+        XCTAssertTrue(edit.diff.mealsRemoved.isEmpty)
+        let proposal = s.proposal(for: edit.after, explicit: edit.after.constraints.excluded, bundle)
+        XCTAssertFalse(proposal.removes.contains { $0.target == .location(6) })
+        XCTAssertFalse(proposal.adds.contains { $0.target == .location(6) })
+        // A planner plan (no covered slots) is unchanged by the rule.
+        let plain = PlanEditor.preview(AssistantFixture.plan, [.pace(.relaxed)], bundle, AssistantFixture.likes, now: now)
+        XCTAssertEqual(plain.keepingScheduleMeals(bundle), plain)
+    }
+
+    func testProposalMovesATimedFoodPlaceToItsMealBreak() {
+        // A meal break at a place already in My schedule at another time moves it to the break;
+        // at the break's own start it is no change.
+        var s = MySchedule()
+        s.add(.location(6), at: PlannerFixture.sat("16:00"))
+        let start = PlannerFixture.sat("12:00")
+        let meal = MealBreak(kind: .lunch, start: start, end: start.addingTimeInterval(45 * 60), locationId: 6)
+        var plan = AssistantFixture.plan
+        plan.days[0].entries = plan.days[0].entries.filter { if case .meal = $0 { return false } else { return true } } + [.meal(meal)]
+        let moved = s.proposal(for: plan, bundle).adds.filter { $0.target == .location(6) }
+        XCTAssertEqual(moved.map(\.at), [start])
+        XCTAssertEqual(moved.map(\.minutes), [45])
+        _ = s.move(.location(6), to: start)
+        XCTAssertTrue(s.proposal(for: plan, bundle).adds.filter { $0.target == .location(6) }.isEmpty)
+    }
+
+    func testRemoveUndoToastText() {
+        XCTAssertEqual(MyScheduleTitle.removed("Taco Row"), "Taco Row removed from My Schedule")
+        XCTAssertEqual(MyScheduleTitle.removed(nil), "It removed from My Schedule")
+    }
 }

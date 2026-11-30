@@ -248,6 +248,10 @@ final class EventSearchTests: XCTestCase {
         XCTAssertEqual(EventSearch.clockMinutes("12am", suffix: nil), [0])
         XCTAssertEqual(EventSearch.clockMinutes("12pm", suffix: nil), [12 * 60])
         XCTAssertEqual(EventSearch.clockMinutes("3:30", suffix: nil), [3 * 60 + 30, 15 * 60 + 30])
+        XCTAssertEqual(EventSearch.clockMinutes("12:30", suffix: nil), [30, 12 * 60 + 30])
+        XCTAssertEqual(EventSearch.clockMinutes("3p.m", suffix: nil), [15 * 60])
+        XCTAssertEqual(EventSearch.clockMinutes("3", suffix: "p.m"), [15 * 60])
+        XCTAssertEqual(EventSearch.clockMinutes("3p", suffix: nil), [15 * 60])
         XCTAssertEqual(EventSearch.clockMinutes("15:00", suffix: nil), [15 * 60])
         XCTAssertEqual(EventSearch.clockMinutes("3", suffix: "pm"), [15 * 60])
         XCTAssertNil(EventSearch.clockMinutes("3", suffix: nil), "a bare number is not a time")
@@ -272,5 +276,105 @@ final class EventSearchTests: XCTestCase {
     func testSearchTargetReferences() {
         XCTAssertEqual(SearchTarget.scheduleItem(12).reference, "s12")
         XCTAssertEqual(SearchTarget.notification(5).reference, "n5")
+    }
+
+    // MARK: - Shared cases: the same fixture and assertions as Android `EventSearchTest` (shared…)
+
+    /// "Night Fest", Sat Nov 14 10:00 – Sun Nov 15 22:00 in America/Chicago; now Sat 1:00 PM.
+    private let sharedNow = date("2026-11-14T13:00:00-06:00")
+
+    private let shared: EventBundle = {
+        let event = Event(
+            id: 50, name: "Night Fest", eventCode: "NF26", description: "", address: "",
+            startTime: date("2026-11-14T10:00:00-06:00"),
+            endTime: date("2026-11-15T22:00:00-06:00"),
+            timeZoneIdentifier: "America/Chicago"
+        )
+        func item(_ id: Int, _ name: String, _ start: String, _ end: String, location: Int? = nil, locationName: String? = nil) -> ScheduleItem {
+            ScheduleItem(id: id, name: name, startTime: date(start), endTime: date(end), locationId: location, locationName: locationName)
+        }
+        let schedule = [
+            item(101, "Sun Stage Warmup", "2026-11-14T12:00:00-06:00", "2026-11-14T14:00:00-06:00", location: 201, locationName: "Sun Stage"),  // now
+            item(102, "Early Set", "2026-11-14T14:00:00-06:00", "2026-11-14T15:00:00-06:00"),  // next
+            item(103, "Night Owl Set", "2026-11-14T23:30:00-06:00", "2026-11-15T00:45:00-06:00"),  // across midnight
+            item(104, "Brunch", "2026-11-15T12:30:00-06:00", "2026-11-15T13:30:00-06:00"),
+            item(105, "Éclair Talk", "2026-11-15T18:00:00-06:00", "2026-11-15T19:00:00-06:00"),
+            item(106, "Eclipse Talk", "2026-11-15T18:00:00-06:00", "2026-11-15T19:00:00-06:00"),
+            item(10, "Zed", "2026-11-15T20:00:00-06:00", "2026-11-15T21:00:00-06:00"),
+            item(9, "Zed", "2026-11-15T20:00:00-06:00", "2026-11-15T21:00:00-06:00"),
+            // After the event's end date: its day is searched for clock times too.
+            item(111, "Afterparty", "2026-11-16T01:00:00-06:00", "2026-11-16T02:00:00-06:00"),
+        ]
+        return EventBundle(event: event, categories: ["Food", "Stages"],
+                           locations: [Location(id: 201, name: "Sun Stage", snippet: "", category: "Stages")],
+                           schedule: schedule, notifications: [])
+    }()
+
+    private func sharedTargets(_ query: String) -> [SearchTarget] {
+        EventSearch.search(shared, query: query, now: sharedNow).map(\.target)
+    }
+
+    private func sharedItems(_ query: String) -> Set<Int> {
+        Set(sharedTargets(query).compactMap { if case .scheduleItem(let id) = $0 { return id } else { return nil } })
+    }
+
+    func testSharedWeekdayAbbreviationThatIsAWord() {
+        // "sun" is a word in the content (Sun Stage), so it is text here, not Sunday.
+        XCTAssertEqual(sharedTargets("sun stage"), [.scheduleItem(101), .location(201)])
+        XCTAssertEqual(sharedItems("sunday"), [104, 105, 106, 9, 10])
+    }
+
+    func testSharedDayWordsMatchTheStartDay() {
+        // The set across midnight starts on Saturday: it is Saturday's and tonight's, not Sunday's.
+        XCTAssertEqual(sharedItems("saturday"), [101, 102, 103])
+        XCTAssertEqual(sharedItems("tonight"), [103])
+        XCTAssertEqual(sharedItems("sunday 12:30am"), [])
+        XCTAssertEqual(sharedItems("saturday 11:30pm"), [103])
+    }
+
+    func testSharedTimeWordsOfOneKindAreAlternatives() {
+        XCTAssertEqual(sharedItems("now next"), [101, 102])
+        XCTAssertEqual(sharedItems("saturday sunday"), [101, 102, 103, 104, 105, 106, 9, 10])
+        XCTAssertEqual(sharedItems("12:30pm 6pm"), [101, 104, 105, 106])
+    }
+
+    func testSharedClockTimes() {
+        XCTAssertEqual(sharedItems("midnight"), [103])
+        // 12:30 without am/pm is 00:30 and 12:30.
+        XCTAssertEqual(sharedItems("12:30"), [101, 103, 104])
+        XCTAssertEqual(sharedItems("12:30pm"), [101, 104])
+        XCTAssertEqual(sharedItems("2p"), [102])
+        XCTAssertEqual(sharedItems("2 p.m."), [102])
+        XCTAssertEqual(sharedItems("2 pm"), [102])
+        // The window is [time, time + 30 min): Early Set starts at 2:00, outside 1:30's.
+        XCTAssertEqual(sharedItems("1:30pm"), [101])
+        // The days a schedule item starts on count as event days.
+        XCTAssertEqual(sharedItems("1am"), [111])
+    }
+
+    func testSharedTieBreakKindThenNormalisedTitleThenId() {
+        XCTAssertEqual(sharedTargets("talk"), [.scheduleItem(105), .scheduleItem(106)])
+        XCTAssertEqual(sharedTargets("zed"), [.scheduleItem(9), .scheduleItem(10)])
+    }
+
+    func testSharedEventCodeWeighsLikeTheName() {
+        let results = EventSearch.search(shared, query: "nf26", now: sharedNow)
+        XCTAssertEqual(results.map(\.target), [.event(50)])
+        XCTAssertEqual(results.first?.score, 12)
+    }
+
+    func testSharedSuggestions() {
+        // Happening now / Up next only while something is; categories the locations use.
+        XCTAssertEqual(EventSearch.suggestions(shared, now: sharedNow).map(\.query), ["now", "next", "Stages"])
+        XCTAssertEqual(EventSearch.suggestions(shared, now: date("2026-11-17T06:00:00-06:00")).map(\.query), ["Stages"])
+    }
+
+    func testLocationTagsWeighTwo() {
+        var tagged = bundle
+        tagged.locations[1].tags = ["bbq", "kid-friendly"]
+        let results = EventSearch.search(tagged, query: "kid friendly", now: now)
+        XCTAssertEqual(results.map(\.target), [.location(2)])
+        // Tag weight 2 × exact 4 per token.
+        XCTAssertEqual(results.first?.score, 16)
     }
 }

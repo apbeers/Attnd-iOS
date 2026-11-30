@@ -47,12 +47,11 @@ final class LiveFollowTests: XCTestCase {
 
     private let eventStart = date("2026-11-14T09:00:00-06:00")
 
-    private func day(hearted: Set<Int> = [], planned: Set<Int> = [], places: [FollowPlace] = [],
+    private func day(hearted: Set<Int> = [], places: [FollowPlace] = [],
                      at time: Date? = nil, schedule: [ScheduleItem]? = nil) -> FollowDay? {
         LiveActivityPlanner.followDay(
             schedule: schedule ?? self.schedule,
             hearted: hearted,
-            planned: planned,
             places: places,
             eventStart: eventStart,
             now: time ?? now,
@@ -340,31 +339,72 @@ final class LiveFollowTests: XCTestCase {
                        "Prairie Lights started 30 min ago")
     }
 
-    // MARK: - The plan (spec §6): plan > hearts > the event's own day
+    // MARK: - Running late for Next while following My schedule (assistant spec §6, Android's decorate)
 
-    func testFollowDay_PlanWinsOverHearts() throws {
-        let planned = try XCTUnwrap(day(hearted: [4], planned: [2, 5]))
-        XCTAssertTrue(planned.followsPlan)
-        XCTAssertFalse(planned.followsHearts)
-        XCTAssertEqual(planned.items.map(\.id), [2, 5])
-        let state = content(planned)
-        XCTAssertEqual(state.followsPlan, true)
-        XCTAssertEqual(state.followSymbol, "list.bullet.clipboard")
-        XCTAssertEqual(state.current?.id, 2)
-        XCTAssertEqual(state.next?.id, 5)
+    func testFollowDay_TakesNoPlanFirstList() throws {
+        // My schedule is the only list: hearts, else the event's own day.
+        let mine = try XCTUnwrap(day(hearted: [4]))
+        XCTAssertTrue(mine.followsHearts)
+        XCTAssertEqual(mine.items.map(\.id), [4])
+        XCTAssertNil(content(mine).followsPlan)
+        XCTAssertEqual(content(mine).followSymbol, EventActivityAttributes.ContentState(followsHearts: true).followSymbol)
     }
 
-    func testFollowDay_PlanOverTodayFallsBackToHearts() throws {
-        // Only Morning Yoga (ended) was planned today: hearts take over, then the schedule.
-        let hearts = try XCTUnwrap(day(hearted: [4], planned: [1]))
-        XCTAssertFalse(hearts.followsPlan)
-        XCTAssertTrue(hearts.followsHearts)
-        XCTAssertEqual(hearts.items.map(\.id), [4])
-        XCTAssertNil(content(hearts).followsPlan)
-        let everything = try XCTUnwrap(day(planned: [1]))
-        XCTAssertFalse(everything.followsPlan)
-        XCTAssertFalse(everything.followsHearts)
-        XCTAssertEqual(everything.items.map(\.id), [1, 2, 3, 4, 5])
+    func testDecorate_RunningLateForNextWhileFollowingMySchedule() throws {
+        let mine = try XCTUnwrap(day(hearted: [4]))
+        let state = content(mine)
+        XCTAssertEqual(state.next?.id, 4)
+        let leaveBy = date("2026-11-14T16:22:00-06:00")
+        let leave = RunningLate(itemId: 4, state: .leaveNow, walkMinutes: 3, leaveBy: leaveBy, text: "", chips: [])
+        let shown = LiveActivityPlanner.decorate(state, day: mine, settings: nil, hasMine: true, late: leave)
+        XCTAssertEqual(shown.leaveBy, leaveBy)
+        XCTAssertEqual(shown.lateState, "leave_now")
+        XCTAssertEqual(shown.walkMinutesToNext, 3)
+        XCTAssertNil(shown.hint)
+        var cant = leave
+        cant.state = .cantMakeIt
+        XCTAssertEqual(LiveActivityPlanner.decorate(state, day: mine, settings: nil, hasMine: true, late: cant).lateState, "cant_make_it")
+        // Not when the late item isn't Next, nor while following the event's own day.
+        var other = leave
+        other.itemId = 5
+        XCTAssertNil(LiveActivityPlanner.decorate(state, day: mine, settings: nil, hasMine: true, late: other).lateState)
+        let everything = try XCTUnwrap(day())
+        let eventState = content(everything)
+        var eventLate = leave
+        eventLate.itemId = try XCTUnwrap(eventState.next?.id)
+        let undecorated = LiveActivityPlanner.decorate(eventState, day: everything, settings: nil, hasMine: false, late: eventLate)
+        XCTAssertNil(undecorated.lateState)
+        XCTAssertNil(undecorated.leaveBy)
+        XCTAssertEqual(undecorated.hint, LiveActivityPlanner.emptyHint)
+        // The organizer's buttons and stale text.
+        let organizer = LiveActivitySettings(buttons: ["map"], staleText: "Open the app")
+        let decorated = LiveActivityPlanner.decorate(state, day: mine, settings: organizer, hasMine: true, late: nil)
+        XCTAssertEqual(decorated.buttons, ["map"])
+        XCTAssertEqual(decorated.staleText, "Open the app")
+        XCTAssertNil(decorated.lateState)
+    }
+
+    func testDecorate_RunningLateFromMySchedulesDayView() throws {
+        // My schedule holds Midnight Choir (16:30, Main Stage); the user is at the Food Court.
+        var schedule = MySchedule()
+        schedule.add(.scheduleItem(4))
+        var event = Event(id: 1, name: "E", eventCode: "E")
+        event.timeZoneIdentifier = "America/Chicago"
+        let bundle = EventBundle(event: event, locations: locations, schedule: self.schedule)
+        let plan = try XCTUnwrap(schedule.dayPlan(bundle, now: now))
+        let calm = date("2026-11-14T16:00:00-06:00")
+        XCTAssertNil(LiveAssist.runningLate(plan, bundle, now: calm, user: atFoodCourt))
+        let rushed = date("2026-11-14T16:26:00-06:00")
+        let late = try XCTUnwrap(LiveAssist.runningLate(plan, bundle, now: rushed, user: atFoodCourt))
+        XCTAssertEqual(late.itemId, 4)
+        XCTAssertEqual(late.state, .leaveNow)
+        let mine = try XCTUnwrap(day(hearted: [4], at: rushed))
+        let shown = LiveActivityPlanner.decorate(content(mine, hearted: [4], at: rushed), day: mine,
+                                                 settings: nil, hasMine: true, late: late)
+        XCTAssertEqual(shown.next?.id, 4)
+        XCTAssertEqual(shown.lateState, "leave_now")
+        XCTAssertEqual(shown.leaveBy, late.leaveBy)
+        XCTAssertEqual(shown.walkMinutesToNext, late.walkMinutes)
     }
 
     // MARK: - Now / Next always filled (owner, Nov 21, 2026)
@@ -384,9 +424,9 @@ final class LiveFollowTests: XCTestCase {
         XCTAssertEqual(content(mine, hearted: [4]).current?.id, 2)
 
         // Mine in progress: no gap, Now from My schedule.
-        let planned = content(try XCTUnwrap(day(planned: [2, 5])))
-        XCTAssertEqual(planned.nowSource, "schedule")
-        XCTAssertNil(planned.freeUntil)
+        let inProgress = content(try XCTUnwrap(day(hearted: [2, 5])), hearted: [2, 5])
+        XCTAssertEqual(inProgress.nowSource, "schedule")
+        XCTAssertNil(inProgress.freeUntil)
 
         // Nothing of mine left after Next: Next comes from the event.
         let lastMine = content(try XCTUnwrap(day(hearted: [2])), hearted: [2])
@@ -513,18 +553,17 @@ final class LiveFollowTests: XCTestCase {
         let event = Event(id: 1, name: "E", eventCode: "E")
         let bundle = EventBundle(event: event, locations: locations, schedule: schedule)
         let place = FollowPlace(locationId: 20, name: "Food Court", start: now, end: now.addingTimeInterval(2700))
-        let mine = LiveActivityPlanner.inputs(nil, bundle: bundle, hearted: [2], planned: [3], places: [place])
+        let mine = LiveActivityPlanner.inputs(nil, bundle: bundle, hearted: [2], places: [place])
         XCTAssertEqual(mine.hearted, [2])
-        XCTAssertEqual(mine.planned, [3])
         XCTAssertEqual(mine.places.count, 1)
-        let all = LiveActivityPlanner.inputs(LiveActivitySettings(follows: .everything), bundle: bundle, hearted: [2], planned: [3], places: [place])
-        XCTAssertTrue(all.hearted.isEmpty && all.planned.isEmpty && all.places.isEmpty)
+        let all = LiveActivityPlanner.inputs(LiveActivitySettings(follows: .everything), bundle: bundle, hearted: [2], places: [place])
+        XCTAssertTrue(all.hearted.isEmpty && all.places.isEmpty)
         XCTAssertEqual(all.schedule.count, schedule.count)
-        let stage = LiveActivityPlanner.inputs(LiveActivitySettings(follows: .location, locationId: 10), bundle: bundle, hearted: [3], planned: [], places: [])
+        let stage = LiveActivityPlanner.inputs(LiveActivitySettings(follows: .location, locationId: 10), bundle: bundle, hearted: [3], places: [])
         XCTAssertEqual(stage.schedule.map(\.id), [2, 4, 5])
         XCTAssertTrue(stage.hearted.isEmpty)
         // An unknown place falls back to My schedule.
-        XCTAssertEqual(LiveActivityPlanner.inputs(LiveActivitySettings(follows: .location, locationId: 99), bundle: bundle, hearted: [3], planned: [], places: []).hearted, [3])
+        XCTAssertEqual(LiveActivityPlanner.inputs(LiveActivitySettings(follows: .location, locationId: 99), bundle: bundle, hearted: [3], places: []).hearted, [3])
     }
 
     func testContentState_ButtonsAndStaleText() throws {

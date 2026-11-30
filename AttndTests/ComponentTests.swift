@@ -100,6 +100,22 @@ final class ComponentTests: XCTestCase {
         XCTAssertTrue(prompt.text.contains("MY SCHEDULE:"))
     }
 
+    /// Android `ThemeTest.contrast_matchesKnownWcagValues` / `onColor_isWhiteOnDarkFills_inkOnLightOnes` (the server's
+    /// `events/theme.py` rule): text on a filled colour.
+    func testThemeOnColorFollowsTheWCAGRule() throws {
+        XCTAssertEqual(try XCTUnwrap(ThemeContrast.contrast("#000000", "#FFFFFF")), 21, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(ThemeContrast.contrast("#FFFFFF", "#FFFFFF")), 1, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(ThemeContrast.contrast("#777777", "#FFFFFF")), 4.48, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(ThemeContrast.contrast("#767676", "#FFFFFF")), 4.54, accuracy: 0.01)
+        XCTAssertEqual(ThemeContrast.onColor("#B23A1E"), ThemeContrast.white) // a readable primary keeps white
+        XCTAssertEqual(ThemeContrast.onColor("#FFCC00"), ThemeContrast.ink) // a light fill gets dark text
+        XCTAssertEqual(ThemeContrast.onColor("#431F86"), ThemeContrast.white) // the brand, light
+        XCTAssertEqual(ThemeContrast.onColor("#9D7BEA"), ThemeContrast.ink) // the brand, dark: white is only 3.25:1
+        XCTAssertNil(ThemeContrast.onColor("red"))
+        XCTAssertEqual(ThemeContrast.softWash(dark: false), 0.14)
+        XCTAssertEqual(ThemeContrast.softWash(dark: true), 0.24)
+    }
+
     func testThemeDecoding() throws {
         struct Wrapper: Decodable { var event: Event }
         func event(_ theme: String) throws -> Event {

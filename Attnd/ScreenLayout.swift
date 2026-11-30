@@ -400,6 +400,13 @@ enum ScreenFacts {
     static func subject(_ location: Location) -> ScreenLayout.Subject {
         ScreenLayout.Subject(category: location.category, tags: location.tags)
     }
+
+    /// `State.withinWalk` for a subject `distanceMeters` from the attendee (nil = no position or no
+    /// coordinate): within walking range, 8 km (`WalkTime.maxDistance`), "here" included.
+    static func withinWalk(distanceMeters: Double?) -> Bool {
+        guard let d = distanceMeters, d.isFinite, d >= 0 else { return false }
+        return d <= WalkTime.maxDistance
+    }
 }
 
 // MARK: - Decoding (lenient: unknown keys ignored, bad entries dropped)

@@ -124,18 +124,44 @@ final class PlanProposalTests: XCTestCase {
     }
 
     func testReplies() {
-        XCTAssertEqual(ProposalReply.parse("do it", options: 1), .apply(0))
+        // The shared cases (Android PlanProposalTest.replies has the same).
+        XCTAssertEqual(ProposalReply.parse("do it", options: 3), .apply(0))
         XCTAssertEqual(ProposalReply.parse("Yes!", options: 3), .apply(0))
+        XCTAssertEqual(ProposalReply.parse("y", options: 3), .apply(0))
+        XCTAssertEqual(ProposalReply.parse("ok", options: 3), .apply(0))
+        XCTAssertEqual(ProposalReply.parse("confirm", options: 3), .apply(0))
+        XCTAssertEqual(ProposalReply.parse("this one", options: 3), .apply(0))
         XCTAssertEqual(ProposalReply.parse("the second one", options: 3), .apply(1))
+        XCTAssertEqual(ProposalReply.parse("2nd", options: 3), .apply(1))
         XCTAssertEqual(ProposalReply.parse("option 3", options: 3), .apply(2))
-        XCTAssertEqual(ProposalReply.parse("#2", options: 2), .apply(1))
+        XCTAssertEqual(ProposalReply.parse("#3", options: 3), .apply(2))
+        XCTAssertEqual(ProposalReply.parse("1", options: 3), .apply(0))
         XCTAssertEqual(ProposalReply.parse("2", options: 2), .apply(1))
+        XCTAssertEqual(ProposalReply.parse("option two", options: 3), .apply(1))
+        XCTAssertEqual(ProposalReply.parse("number 2", options: 3), .apply(1))
         XCTAssertEqual(ProposalReply.parse("go with the first", options: 2), .apply(0))
         XCTAssertEqual(ProposalReply.parse("the last one", options: 4), .apply(3))
-        XCTAssertEqual(ProposalReply.parse("option 3", options: 2), .none)
-        XCTAssertEqual(ProposalReply.parse("no", options: 2), .cancel)
-        XCTAssertEqual(ProposalReply.parse("Never mind", options: 2), .cancel)
+        XCTAssertEqual(ProposalReply.parse("third", options: 3), .apply(2))
+        XCTAssertEqual(ProposalReply.parse("no", options: 3), .cancel)
+        XCTAssertEqual(ProposalReply.parse("n", options: 3), .cancel)
+        XCTAssertEqual(ProposalReply.parse("Cancel", options: 3), .cancel)
+        XCTAssertEqual(ProposalReply.parse("Never mind", options: 3), .cancel)
+        XCTAssertEqual(ProposalReply.parse("not now", options: 3), .cancel)
+        XCTAssertEqual(ProposalReply.parse("keep it", options: 3), .cancel)
+        XCTAssertEqual(ProposalReply.parse("no thank you", options: 3), .cancel)
+        XCTAssertEqual(ProposalReply.parse("dont", options: 3), .cancel)
+        XCTAssertEqual(ProposalReply.parse("not that", options: 3), .cancel)
+        XCTAssertEqual(ProposalReply.parse("leave it", options: 3), .cancel)
+        XCTAssertEqual(ProposalReply.parse("option 4", options: 3), .invalid("There are only 3 options."))
+        XCTAssertEqual(ProposalReply.parse("option 3", options: 2), .invalid("There are only 2 options."))
+        XCTAssertEqual(ProposalReply.parse("the second one", options: 1), .invalid("There's only one suggestion."))
+        XCTAssertEqual(ProposalReply.parse("fifth", options: 3), .invalid("There are only 3 options."))
+        XCTAssertEqual(ProposalReply.parse("tacos", options: 3), .none)
+        XCTAssertEqual(ProposalReply.parse("remove juniper lane", options: 3), .none)
         XCTAssertEqual(ProposalReply.parse("add tacos", options: 2), .none)
+        XCTAssertEqual(ProposalReply.parse("no one", options: 3), .none)
+        XCTAssertEqual(ProposalReply.parse("do it", options: 0), .none)
+        XCTAssertEqual(ProposalReply.parse("   ", options: 3), .none)
         XCTAssertEqual(ProposalReply.parse("", options: 2), .none)
     }
 
@@ -144,6 +170,10 @@ final class PlanProposalTests: XCTestCase {
         let diff = PlanDiff(removed: [1, 2], added: [3], moved: [PlanDiff.Move(from: 4, to: 5)],
                             mealsAdded: [MealSlot(date: saturday, kind: .lunch)], mealsMoved: [MealSlot(date: saturday, kind: .dinner)])
         XCTAssertEqual(PlanPreview.diffText(diff), "\u{2212}2 items, +1 item, 1 moved, +1 lunch break, dinner break moved")
+        // Meal breaks pluralise (Android PlanProposalTest has the same case).
+        let two = PlanDiff(removed: [1, 2], mealsAdded: [MealSlot(date: saturday, kind: .lunch), MealSlot(date: PlanDate(year: 2026, month: 11, day: 15), kind: .lunch)],
+                           mealsMoved: [MealSlot(date: saturday, kind: .dinner)])
+        XCTAssertEqual(PlanPreview.diffText(two), "\u{2212}2 items, +2 lunch breaks, dinner break moved")
     }
 
     func testSharedPlan() {

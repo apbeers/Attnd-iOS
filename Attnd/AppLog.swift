@@ -1,28 +1,32 @@
 // AppLog.swift
 // Attnd (app + App Clip)
 //
-// Structured logging (API-013, shared logging spec §1–3): one small facade for the whole app.
+// Structured logging, record format v2 (API-013 / API-032; the spec is attnd-web docs/shared/logging.md,
+// the contract attnd-web diagnostics/log_catalogue.json). One facade for the whole app:
 //
-//     AppLog.debug(.net, "net.request.finished", "GET events/{id}/bundle/ 304 in 182 ms", ["status": 304, "ms": .int(ms)])
+//     AppLog.debug(.netRequestFinished, "GET events/{id}/bundle/ 304 in 182 ms", ["status": 304, "ms": .int(ms)])
+//     AppLog.log(.storageBundleSaved, "Saved", […])          // at the event's catalogue level
+//     AppLog.caught(error, .storage, "save")                  // error.caught at error level
 //
+//   - Events are `LogEvent` cases (LogCatalogue.generated.swift, generated from the catalogue:
+//     never edit it, regenerate with attnd-web `scripts/logging/gen.py --ios`). The category and
+//     the default level come from the catalogue.
 //   - The level is checked first: the message and fields are autoclosures, built only when the
-//     level is captured. Writing (JSON encoding, the file) happens off the caller's thread on one
-//     serial utility queue.
-//   - Every captured record goes to `os.Logger` (subsystem com.arcu.Attnd, category = `cat`;
-//     the event name is public, the text only in Debug/Dev builds) and to the ring buffer on disk
-//     (`LogStore`: JSON lines, ~2 MB, newest kept), which feeds the log viewer and the uploader.
-//   - Record format (identical on Android and the server, `v` = 1): `LogRecord`.
-//   - Event names are dotted and stable; every one is listed in attnd-web `LOG_EVENTS.md`.
+//     level is captured. Writing (JSON encoding, the file) happens on one serial utility queue.
+//   - Records (`LogRecord`, LogModel.swift) carry the process facts (`LogEnvironment`: source,
+//     env, app, build, os, model, session_id) and the context (event_id, screen, state, net,
+//     req_id from `LogContext.requestId` while an API call runs, anon_id, diag).
 //   - Redaction (`LogRedaction`, unit-tested): never search / Ask / plan text in production
 //     (lengths only), never tokens, keys, push tokens, emails or the device id / support code;
-//     URLs as path templates (`events/{id}/bundle/`, no query); coordinates rounded to 0.01°.
-//     Messages and string fields are scrubbed again when a record is made.
+//     URLs as path templates; coordinates rounded to 0.01°. Done again when a record is made.
 //
-// Levels (`LogPolicy`):
+// Levels and destinations (`LogPolicy`):
 //   - Debug and Dev builds: `debug`, kept on disk. Dev builds (the `Dev` configuration, develop →
 //     TestFlight) also upload continuously under one persistent debug code per install.
-//   - Production (Release): errors only (`error` and `fault`) are captured and kept on disk; there
-//     is no in-memory pre-roll and nothing is uploaded.
+//   - Production (Release): errors only (`error`, `fault`) are kept on disk; the last 50 records
+//     at debug and above are kept in memory as breadcrumbs, and every record at warning or above
+//     (not the logging system's own) is uploaded with them (`reason: "error"`, spec §4): anonymous
+//     (anon_id + session_id, no debug code), debounced, ≤ 20 uploads an hour.
 //   - Debug mode (production, user-started from Options → About & support, 10 minutes): `debug`,
 //     kept and uploaded under a random code `D-XXXXX`, from the moment it is turned on (nothing
 //     from before); it turns itself off at the stored expiry, also across restarts. Never linked
@@ -33,47 +37,7 @@ import Foundation
 import Network
 import os
 
-// MARK: - Levels, categories, values
-
-enum LogLevel: Int, Sendable, Hashable, Comparable, CaseIterable, Codable {
-    case trace = 0, debug, info, notice, warning, error, fault
-
-    var name: String {
-        switch self {
-        case .trace:   return "trace"
-        case .debug:   return "debug"
-        case .info:    return "info"
-        case .notice:  return "notice"
-        case .warning: return "warning"
-        case .error:   return "error"
-        case .fault:   return "fault"
-        }
-    }
-
-    init?(name: String) {
-        guard let level = Self.allCases.first(where: { $0.name == name }) else { return nil }
-        self = level
-    }
-
-    static func < (a: LogLevel, b: LogLevel) -> Bool { a.rawValue < b.rawValue }
-
-    /// The wire form is the name ("debug"); a number 0–6 is accepted when reading.
-    init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        if let name = try? container.decode(String.self), let level = LogLevel(name: name) {
-            self = level
-        } else if let number = try? container.decode(Int.self), let level = LogLevel(rawValue: number) {
-            self = level
-        } else {
-            self = .info
-        }
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(name)
-    }
-
+extension LogLevel {
     var osLogType: OSLogType {
         switch self {
         case .trace, .debug:     return .debug
@@ -85,190 +49,18 @@ enum LogLevel: Int, Sendable, Hashable, Comparable, CaseIterable, Codable {
     }
 }
 
-enum LogCategory: String, Sendable, Hashable, CaseIterable, Codable {
-    case net, push, background, live, location, map, planner, assistant, search, storage, ui, perf, auth, lifecycle, logging
-}
-
-/// One field value. Literals work directly (`["status": 304, "ok": true]`); variables use the cases.
-enum LogValue: Sendable, Hashable, Codable, CustomStringConvertible,
-    ExpressibleByStringLiteral, ExpressibleByIntegerLiteral, ExpressibleByFloatLiteral, ExpressibleByBooleanLiteral {
-    case string(String)
-    case int(Int)
-    case double(Double)
-    case bool(Bool)
-
-    init(stringLiteral value: String) { self = .string(value) }
-    init(integerLiteral value: Int) { self = .int(value) }
-    init(floatLiteral value: Double) { self = .double(value) }
-    init(booleanLiteral value: Bool) { self = .bool(value) }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        if let value = try? container.decode(Int.self) {
-            self = .int(value)
-        } else if let value = try? container.decode(Double.self) {
-            self = .double(value)
-        } else if let value = try? container.decode(Bool.self) {
-            self = .bool(value)
-        } else {
-            self = .string((try? container.decode(String.self)) ?? "")
-        }
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        switch self {
-        case .string(let value): try container.encode(value)
-        case .int(let value):    try container.encode(value)
-        case .double(let value): try container.encode(value)
-        case .bool(let value):   try container.encode(value)
-        }
-    }
-
-    var description: String {
-        switch self {
-        case .string(let value): return value
-        case .int(let value):    return String(value)
-        case .double(let value): return String(value)
-        case .bool(let value):   return value ? "true" : "false"
-        }
-    }
-}
-
-typealias LogFields = [String: LogValue]
-
-// MARK: - Record (spec §1, v = 1)
-
-/// One line of the ring buffer and of an upload:
-/// `{"v":1,"ts":"2026-11-15T19:04:12.381Z","mono_ms":523101,"seq":4182,"level":"debug","cat":"net",
-///   "event":"net.request.finished","msg":"…","f":{…},"app":"2.0.131","build":"131","os":"iOS 27.2",
-///   "model":"iPhone18,1","state":"fg","net":"wifi","event_id":5,"diag":"D-7K3QX"}`
-struct LogRecord: Codable, Sendable, Hashable, Identifiable {
-    var v = 1
-    /// UTC, milliseconds.
-    var ts: String
-    /// Monotonic milliseconds since launch (`ContinuousClock`; orders lines when the wall clock jumps).
-    var monoMs: Int64
-    /// Increasing per install (continues across launches).
-    var seq: Int
-    var level: LogLevel
-    var cat: LogCategory
-    var event: String
-    var msg: String
-    var f: LogFields?
-    var app: String
-    var build: String
-    var os: String
-    var model: String
-    /// "fg" or "bg".
-    var state: String
-    /// "wifi", "cell", "none" or "other".
-    var net: String
-    var eventId: Int?
-    /// The debug code while logs are uploaded (Dev builds, debug mode).
-    var diag: String?
-
-    var id: Int { seq }
-
-    enum CodingKeys: String, CodingKey {
-        case v, ts, seq, level, cat, event, msg, f, app, build, os, model, state, net, diag
-        case monoMs = "mono_ms"
-        case eventId = "event_id"
-    }
-
-    init(
-        ts: String, monoMs: Int64, seq: Int, level: LogLevel, cat: LogCategory, event: String, msg: String,
-        f: LogFields?, app: String, build: String, os: String, model: String, state: String, net: String,
-        eventId: Int?, diag: String?
-    ) {
-        self.ts = ts
-        self.monoMs = monoMs
-        self.seq = seq
-        self.level = level
-        self.cat = cat
-        self.event = event
-        self.msg = msg
-        self.f = f
-        self.app = app
-        self.build = build
-        self.os = os
-        self.model = model
-        self.state = state
-        self.net = net
-        self.eventId = eventId
-        self.diag = diag
-    }
-
-    /// Lenient: older or foreign lines with missing keys still read.
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        v = (try? c.decode(Int.self, forKey: .v)) ?? 1
-        ts = (try? c.decode(String.self, forKey: .ts)) ?? ""
-        monoMs = (try? c.decode(Int64.self, forKey: .monoMs)) ?? 0
-        seq = (try? c.decode(Int.self, forKey: .seq)) ?? 0
-        level = (try? c.decode(LogLevel.self, forKey: .level)) ?? .info
-        cat = (try? c.decode(LogCategory.self, forKey: .cat)) ?? .lifecycle
-        event = (try? c.decode(String.self, forKey: .event)) ?? ""
-        msg = (try? c.decode(String.self, forKey: .msg)) ?? ""
-        f = try? c.decode(LogFields.self, forKey: .f)
-        app = (try? c.decode(String.self, forKey: .app)) ?? ""
-        build = (try? c.decode(String.self, forKey: .build)) ?? ""
-        os = (try? c.decode(String.self, forKey: .os)) ?? ""
-        model = (try? c.decode(String.self, forKey: .model)) ?? ""
-        state = (try? c.decode(String.self, forKey: .state)) ?? ""
-        net = (try? c.decode(String.self, forKey: .net)) ?? ""
-        eventId = try? c.decode(Int.self, forKey: .eventId)
-        diag = try? c.decode(String.self, forKey: .diag)
-    }
-
-    var date: Date? { ISODate.parse(ts) }
-
-    /// "status=304 ms=182" (sorted), for the viewer and the system log.
-    var compactFields: String {
-        guard let f, !f.isEmpty else { return "" }
-        return f.keys.sorted().map { "\($0)=\(f[$0]!.description)" }.joined(separator: " ")
-    }
-}
-
-// MARK: - Policy
-
-enum LogPolicy {
-    #if DEV
-    /// The `Dev` build configuration (develop → TestFlight): debug level, uploads always.
-    static let isDevBuild = true
-    #else
-    static let isDevBuild = false
-    #endif
-
-    #if DEBUG || DEV
-    /// Debug or Dev builds: debug level by default, the "Logs" viewer, user text in logs.
-    static let isDeveloperBuild = true
-    #else
-    static let isDeveloperBuild = false
-    #endif
-
-    /// Search, Ask and plan text may be logged (Debug and Dev builds only; production logs lengths).
-    static var logsUserText: Bool { isDeveloperBuild }
-
-    /// The level captured (and kept on disk) without debug mode: `debug` in Debug and Dev builds,
-    /// errors only (`error`, `fault`) in production. Everything captured is kept on disk.
-    static func captureLevel(developerBuild: Bool) -> LogLevel {
-        developerBuild ? .debug : .error
-    }
-
-    static var baseLevel: LogLevel { captureLevel(developerBuild: isDeveloperBuild) }
-
-    /// Debug mode lasts this long. It captures from the moment it is turned on (no pre-roll).
-    static let debugModeDuration: TimeInterval = 10 * 60
-}
-
-/// What every record says about the build and device (no identifiers).
+/// The process facts every record carries (no identifiers but the per-launch `session_id`).
 struct LogEnvironment: Sendable, Hashable {
+    var source = "ios"
+    /// "prod" (Release builds on the production server) or "dev".
+    var env: String
     var app: String
     var build: String
     var os: String
     var model: String
     var isAppClip: Bool
+    /// Random per launch (16 hex).
+    var sessionId: String
 
     static let current: LogEnvironment = {
         let bundle = Bundle.main
@@ -276,93 +68,20 @@ struct LogEnvironment: Sendable, Hashable {
         var os = "iOS \(version.majorVersion).\(version.minorVersion)"
         if version.patchVersion > 0 { os += ".\(version.patchVersion)" }
         return LogEnvironment(
+            env: LogPolicy.env(developerBuild: LogPolicy.isDeveloperBuild, serverHost: APIClient.serverHost),
             app: bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
             build: bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
             os: os,
             model: SupportInfo.deviceModelIdentifier(),
-            isAppClip: bundle.bundleIdentifier?.hasSuffix(".clip") ?? false
+            isAppClip: bundle.bundleIdentifier?.hasSuffix(".clip") ?? false,
+            sessionId: LogContext.randomHex16()
         )
     }()
 }
 
-// MARK: - Redaction (unit-tested: AttndTests/LoggingTests.swift)
+// MARK: - Redaction of errors (the rest is in LogModel.swift)
 
-enum LogRedaction {
-
-    /// A URL or API path as a template: no scheme/host, no query or fragment, ids → `{id}`.
-    /// "https://attnd.app/api/v2/events/5/bundle/?x=1" → "/api/v2/events/{id}/bundle/";
-    /// "events/nearby/?lat=30.2&lng=-97.7" → "events/nearby/".
-    static func pathTemplate(_ raw: String) -> String {
-        var path = Substring(raw)
-        if let scheme = path.range(of: "://") {
-            let rest = path[scheme.upperBound...]
-            path = rest.firstIndex(of: "/").map { rest[$0...] } ?? "/"
-        }
-        if let cut = path.firstIndex(where: { $0 == "?" || $0 == "#" }) {
-            path = path[..<cut]
-        }
-        return path.split(separator: "/", omittingEmptySubsequences: false)
-            .map { isIdentifier($0) ? "{id}" : String($0) }
-            .joined(separator: "/")
-    }
-
-    /// A path segment that names one thing: digits, a UUID, a long hex string, an email or a
-    /// `D-XXXXX` debug code. API names ("v2", "events", "bundle") stay.
-    static func isIdentifier(_ segment: Substring) -> Bool {
-        guard !segment.isEmpty else { return false }
-        if segment.allSatisfy({ $0.isASCII && $0.isNumber }) { return true }
-        if segment.contains("@") { return true }
-        if UUID(uuidString: String(segment)) != nil { return true }
-        if segment.count >= 16, segment.allSatisfy({ $0.isHexDigit }) { return true }
-        return false
-    }
-
-    /// Fields for text the user typed (search, Ask, plan requests): its length, and the text
-    /// itself only when `includeText` (Debug and Dev builds).
-    static func textFields(_ text: String, key: String = "query", includeText: Bool = LogPolicy.logsUserText) -> LogFields {
-        var fields: LogFields = ["\(key)_len": .int(text.count)]
-        if includeText { fields[key] = .string(text) }
-        return fields
-    }
-
-    /// A latitude or longitude rounded to 0.01° (about 1 km).
-    static func coordinate(_ degrees: Double) -> Double {
-        (degrees * 100).rounded() / 100
-    }
-
-    private static func regex(_ pattern: String) -> NSRegularExpression {
-        // Constant patterns (LoggingTests exercises every one).
-        try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
-    }
-
-    // NSRegularExpression is immutable and thread-safe once made.
-    private static let rules: [(NSRegularExpression, String)] = [
-        // URL queries can carry anything (q=, tokens): keep scheme, host and path.
-        (regex(#"(https?://[^\s?#]+)[?#][^\s]*"#), "$1"),
-        (regex(#"\bbearer\s+[A-Za-z0-9._~+/=-]+"#), "Bearer <redacted>"),
-        // JWTs (attestation tokens).
-        (regex(#"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*"#), "<token>"),
-        (regex(#"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}"#), "<email>"),
-        // Device ids are UUIDs.
-        (regex(#"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"#), "<uuid>"),
-        // APNs / Live Activity push tokens and other long hex secrets.
-        (regex(#"\b[0-9a-f]{32,}\b"#), "<hex>"),
-        // API keys handed around as "key=…" / "token: …".
-        (regex(#"\b(api[_-]?key|token|secret|password)(["']?\s*[:=]\s*["']?)[^\s"',&]+"#), "$1$2<redacted>"),
-    ]
-
-    /// Removes secrets and identifiers from free text: URL queries, bearer tokens, JWTs,
-    /// emails, UUIDs (device ids), long hex strings (push tokens) and `key=value` secrets.
-    static func scrub(_ text: String) -> String {
-        guard text.count >= 6 else { return text }
-        var result = text
-        for (expression, template) in rules {
-            let range = NSRange(result.startIndex..., in: result)
-            guard expression.firstMatch(in: result, range: range) != nil else { continue }
-            result = expression.stringByReplacingMatches(in: result, range: range, withTemplate: template)
-        }
-        return result
-    }
+extension LogRedaction {
 
     /// `error.caught` fields: the error's domain, code and type (and the API error's kind).
     static func errorFields(_ error: Error) -> LogFields {
@@ -377,8 +96,14 @@ enum LogRedaction {
         return fields
     }
 
+    /// The record's `error` object for a caught error.
+    static func errorInfo(_ error: Error, where context: String) -> LogErrorInfo {
+        let ns = error as NSError
+        return LogErrorInfo(type: String(describing: type(of: error)), code: ns.code, domain: ns.domain, where: context)
+    }
+
     /// `net.request.failed`'s `error` for a URLError: "timeout", "offline", "dns", "tls",
-    /// "cancelled" or "other" (LOG_EVENTS.md).
+    /// "cancelled" or "other" (the catalogue).
     static func urlErrorKind(_ error: URLError) -> String {
         switch error.code {
         case .timedOut:
@@ -405,57 +130,70 @@ enum LogRedaction {
 enum AppLog {
     static let subsystem = "com.arcu.Attnd"
 
-    /// At launch (AttndApp / AttndAppClipApp init): network state, Dev-build uploads, a debug
-    /// mode that is still running. Safe to call more than once.
+    /// At launch (AttndApp init): network state, Dev-build uploads, a debug mode that is still
+    /// running. Safe to call more than once.
     static func start() { LogCore.shared.start() }
 
     /// Whether `level` is captured right now. `log` checks it first.
     static func isEnabled(_ level: LogLevel) -> Bool { LogCore.shared.isEnabled(level) }
 
+    /// At the event's catalogue level.
+    static func log(_ event: LogEvent, _ msg: @autoclosure () -> String = "", _ fields: @autoclosure () -> LogFields = [:]) {
+        log(event.defaultLevel, event, msg(), fields())
+    }
+
     static func log(
-        _ level: LogLevel, _ cat: LogCategory, _ event: String,
+        _ level: LogLevel, _ event: LogEvent,
         _ msg: @autoclosure () -> String = "", _ fields: @autoclosure () -> LogFields = [:]
     ) {
         let core = LogCore.shared
         guard core.isEnabled(level) else { return }
-        core.emit(level, cat, event, msg(), fields())
+        core.emit(level, event.category, event.rawValue, msg(), fields(), error: nil)
     }
 
-    static func trace(_ cat: LogCategory, _ event: String, _ msg: @autoclosure () -> String = "", _ fields: @autoclosure () -> LogFields = [:]) {
-        log(.trace, cat, event, msg(), fields())
+    static func trace(_ event: LogEvent, _ msg: @autoclosure () -> String = "", _ fields: @autoclosure () -> LogFields = [:]) {
+        log(.trace, event, msg(), fields())
     }
 
-    static func debug(_ cat: LogCategory, _ event: String, _ msg: @autoclosure () -> String = "", _ fields: @autoclosure () -> LogFields = [:]) {
-        log(.debug, cat, event, msg(), fields())
+    static func debug(_ event: LogEvent, _ msg: @autoclosure () -> String = "", _ fields: @autoclosure () -> LogFields = [:]) {
+        log(.debug, event, msg(), fields())
     }
 
-    static func info(_ cat: LogCategory, _ event: String, _ msg: @autoclosure () -> String = "", _ fields: @autoclosure () -> LogFields = [:]) {
-        log(.info, cat, event, msg(), fields())
+    static func info(_ event: LogEvent, _ msg: @autoclosure () -> String = "", _ fields: @autoclosure () -> LogFields = [:]) {
+        log(.info, event, msg(), fields())
     }
 
-    static func notice(_ cat: LogCategory, _ event: String, _ msg: @autoclosure () -> String = "", _ fields: @autoclosure () -> LogFields = [:]) {
-        log(.notice, cat, event, msg(), fields())
+    static func notice(_ event: LogEvent, _ msg: @autoclosure () -> String = "", _ fields: @autoclosure () -> LogFields = [:]) {
+        log(.notice, event, msg(), fields())
     }
 
-    static func warning(_ cat: LogCategory, _ event: String, _ msg: @autoclosure () -> String = "", _ fields: @autoclosure () -> LogFields = [:]) {
-        log(.warning, cat, event, msg(), fields())
+    static func warning(_ event: LogEvent, _ msg: @autoclosure () -> String = "", _ fields: @autoclosure () -> LogFields = [:]) {
+        log(.warning, event, msg(), fields())
     }
 
-    static func error(_ cat: LogCategory, _ event: String, _ msg: @autoclosure () -> String = "", _ fields: @autoclosure () -> LogFields = [:]) {
-        log(.error, cat, event, msg(), fields())
+    static func error(_ event: LogEvent, _ msg: @autoclosure () -> String = "", _ fields: @autoclosure () -> LogFields = [:]) {
+        log(.error, event, msg(), fields())
     }
 
-    static func fault(_ cat: LogCategory, _ event: String, _ msg: @autoclosure () -> String = "", _ fields: @autoclosure () -> LogFields = [:]) {
-        log(.fault, cat, event, msg(), fields())
+    static func fault(_ event: LogEvent, _ msg: @autoclosure () -> String = "", _ fields: @autoclosure () -> LogFields = [:]) {
+        log(.fault, event, msg(), fields())
     }
 
-    /// Every caught error: `error.caught` with its domain, code and type, and where it happened.
+    /// Every caught error: `error.caught` in the category of the code that caught it, with its
+    /// domain, code and type, where it happened, and the record's `error` object. At `error` level
+    /// (so production uploads it); pass `level: .warning` (or lower) only for a failure that is
+    /// expected and handled.
     static func caught(
         _ error: Error, _ cat: LogCategory, _ context: String,
-        level: LogLevel = .warning, _ fields: @autoclosure () -> LogFields = [:]
+        level: LogLevel = .error, _ fields: @autoclosure () -> LogFields = [:]
     ) {
-        log(level, cat, "error.caught", "\(context): \(error.localizedDescription)",
-            LogRedaction.errorFields(error).merging(fields()) { _, new in new }.merging(["where": .string(context)]) { _, new in new })
+        let core = LogCore.shared
+        guard core.isEnabled(level) else { return }
+        let all = LogRedaction.errorFields(error)
+            .merging(fields()) { _, new in new }
+            .merging(["where": .string(context)]) { _, new in new }
+        core.emit(level, cat, LogEvent.errorCaught.rawValue, "\(context): \(error.localizedDescription)", all,
+                  error: LogRedaction.errorInfo(error, where: context))
     }
 
     /// The debug code sent as `X-Diag-Session` while logs are uploaded (nil otherwise).
@@ -467,10 +205,16 @@ enum AppLog {
     /// The joined event (records' `event_id`).
     static func setEventId(_ eventId: Int?) { LogCore.shared.setEventId(eventId) }
 
+    /// The screen shown (records' `screen`). Logging `ui.screen` sets it too.
+    static func setScreen(_ screen: String?) { LogCore.shared.setScreen(screen) }
+
     /// Uploads what is pending now (the app is going to the background).
     static func flush() {
-        guard LogCore.shared.uploadSession != nil else { return }
-        Task.detached(priority: .utility) { await LogUploader.shared.uploadPending() }
+        if LogCore.shared.uploadSession != nil {
+            Task.detached(priority: .utility) { await LogUploader.shared.uploadPending() }
+        } else if LogCore.shared.hasPendingErrorUpload {
+            Task.detached(priority: .utility) { await LogUploader.shared.uploadErrors() }
+        }
     }
 }
 
@@ -490,21 +234,33 @@ struct DebugModeStatus: Sendable, Hashable {
     var until: Date?
 }
 
-/// The facade's shared state: levels, record context, the upload session. Thread-safe (one lock);
-/// file work runs on `queue`, which owns `store`.
+/// The facade's shared state: levels, record context, the upload session, the production
+/// breadcrumbs. Thread-safe (one lock); file work runs on `queue`, which owns `store`.
 final class LogCore: @unchecked Sendable {
     static let shared = LogCore()
 
     private struct State {
         var seq: Int
-        /// Captured (and kept on disk) at this level and above.
-        var level: LogLevel
+        /// Kept on disk (and the system log) at this level and above.
+        var diskLevel: LogLevel
+        /// Production: breadcrumbs and error uploads (not in Debug / Dev builds or screenshot mode).
+        var collectsCrumbs: Bool
         var foreground = true
         var net = "none"
         var eventId: Int?
+        var screen: String?
+        var anonId: String
+        var anonMonthEnd: Date
         var session: LogUploadSession?
         var debugUntil: Date?
         var started = false
+        var errors = ErrorReportBuffer()
+        var errorUploadScheduled = false
+
+        /// Captured at all: what goes to disk, plus the breadcrumbs in production.
+        var captureLevel: LogLevel {
+            collectsCrumbs && session == nil ? min(diskLevel, LogPolicy.breadcrumbLevel) : diskLevel
+        }
     }
 
     private enum Keys {
@@ -513,7 +269,13 @@ final class LogCore: @unchecked Sendable {
         static let debugUntil = "log.debugMode.until"
         static let debugSince = "log.debugMode.since"
         static let cursor = "log.upload.cursor"
+        static let anonId = "log.anon.id"
+        static let anonMonth = "log.anon.month"
+        static let errorUploads = "log.errorUploads"
     }
+
+    /// The pause before an error upload, so a burst is one upload.
+    static let errorUploadDelay: Duration = .seconds(2)
 
     let environment = LogEnvironment.current
     /// Serial queue owning `store` (encoding, the ring buffer files, pending uploads).
@@ -532,7 +294,13 @@ final class LogCore: @unchecked Sendable {
     init(directory: URL? = LogStore.defaultDirectory) {
         let store = LogStore(directory: directory)
         self.store = store
-        state = State(seq: store.lastSequence(), level: LogPolicy.baseLevel)
+        let now = Date.now
+        let anon = Self.storedAnonymousID(now: now)
+        state = State(
+            seq: store.lastSequence(), diskLevel: LogPolicy.baseLevel,
+            collectsCrumbs: !LogPolicy.isDeveloperBuild && !ScreenshotMode.isActive,
+            anonId: anon, anonMonthEnd: AnonymousID.monthEnd(after: now)
+        )
         var loggers: [LogCategory: Logger] = [:]
         for category in LogCategory.allCases {
             loggers[category] = Logger(subsystem: AppLog.subsystem, category: category.rawValue)
@@ -542,35 +310,77 @@ final class LogCore: @unchecked Sendable {
         if Self.cursor > state.seq { Self.cursor = state.seq }
     }
 
+    /// This month's `anon_id` (made and stored on the month's first launch).
+    private static func storedAnonymousID(now: Date) -> String {
+        let defaults = UserDefaults.standard
+        let resolved = AnonymousID.resolve(
+            storedId: defaults.string(forKey: Keys.anonId), storedMonth: defaults.string(forKey: Keys.anonMonth), now: now
+        )
+        if resolved.changed {
+            defaults.set(resolved.id, forKey: Keys.anonId)
+            defaults.set(resolved.month, forKey: Keys.anonMonth)
+        }
+        return resolved.id
+    }
+
     // MARK: Capture
 
     func isEnabled(_ level: LogLevel) -> Bool {
-        lock.withLock { level >= state.level }
+        lock.withLock { level >= state.captureLevel }
     }
 
-    func emit(_ level: LogLevel, _ cat: LogCategory, _ event: String, _ msg: String, _ fields: LogFields) {
+    func emit(_ level: LogLevel, _ cat: LogCategory, _ event: String, _ msg: String, _ fields: LogFields, error: LogErrorInfo?) {
         let now = Date()
         let mono = Int64((ContinuousClock.now - launchInstant).wholeMilliseconds)
-        let text = LogRedaction.scrub(msg)
-        var clean: LogFields?
-        if !fields.isEmpty {
-            clean = fields.mapValues { value in
-                if case .string(let string) = value { return .string(LogRedaction.scrub(string)) }
-                return value
-            }
-        }
+        let text = LogRedaction.scrub(String(msg.prefix(2000)))
+        let clean: LogFields? = fields.isEmpty ? nil : LogRedaction.clean(fields)
+        let requestId = LogContext.requestId
+        let uploading = LogContext.isUploading
         let env = environment
         let stamp = timestamp.format(now)
-        let record = lock.withLock { () -> LogRecord in
+        if now >= lock.withLock({ state.anonMonthEnd }) { rotateAnonymousID(now: now) }
+        let (record, toDisk, scheduleUpload) = lock.withLock { () -> (LogRecord, Bool, Bool) in
             state.seq += 1
-            return LogRecord(
+            if event == LogEvent.uiScreen.rawValue, case .string(let name)? = clean?["name"] { state.screen = name }
+            let record = LogRecord(
                 ts: stamp, monoMs: mono, seq: state.seq, level: level, cat: cat, event: event, msg: text, f: clean,
-                app: env.app, build: env.build, os: env.os, model: env.model,
-                state: state.foreground ? "fg" : "bg", net: state.net, eventId: state.eventId, diag: state.session?.code
+                error: error, source: env.source, env: env.env, app: env.app, build: env.build, os: env.os, model: env.model,
+                state: state.foreground ? "fg" : "bg", net: state.net, eventId: state.eventId, reqId: requestId,
+                sessionId: env.sessionId, anonId: state.anonId, diag: state.session?.code, screen: state.screen
             )
+            var schedule = false
+            if state.collectsCrumbs, state.session == nil {
+                // A record logged by an upload itself (its token, its request) is a breadcrumb only.
+                var noted = record
+                if uploading { noted.crumb = true }
+                if state.errors.note(noted), !state.errorUploadScheduled {
+                    state.errorUploadScheduled = true
+                    schedule = true
+                }
+            }
+            return (record, level >= state.diskLevel, schedule)
         }
-        systemLog(record)
-        queue.async { self.store.append(record) }
+        if toDisk {
+            systemLog(record)
+            queue.async { self.store.append(record) }
+        }
+        if scheduleUpload {
+            Task.detached(priority: .utility) {
+                try? await Task.sleep(for: LogCore.errorUploadDelay)
+                await LogUploader.shared.uploadErrors()
+            }
+        }
+    }
+
+    private func rotateAnonymousID(now: Date) {
+        let id = LogContext.randomHex16()
+        let defaults = UserDefaults.standard
+        defaults.set(id, forKey: Keys.anonId)
+        defaults.set(AnonymousID.month(of: now), forKey: Keys.anonMonth)
+        lock.withLock {
+            state.anonId = id
+            state.anonMonthEnd = AnonymousID.monthEnd(after: now)
+        }
     }
 
     private func systemLog(_ record: LogRecord) {
@@ -585,6 +395,29 @@ final class LogCore: @unchecked Sendable {
         }
     }
 
+    // MARK: Production error uploads
+
+    var hasPendingErrorUpload: Bool { lock.withLock { !state.errors.pending.isEmpty } }
+
+    /// The lines of the next error upload (they leave the buffer).
+    func takeErrorUpload() -> [LogRecord] {
+        lock.withLock {
+            state.errorUploadScheduled = false
+            return state.errors.takePending()
+        }
+    }
+
+    /// Spends one of the hour's 20 error uploads (stored across launches); false when none is left.
+    func spendErrorUpload(now: Date = .now) -> Bool {
+        lock.withLock {
+            let defaults = UserDefaults.standard
+            var budget = ErrorUploadBudget(sent: defaults.array(forKey: Keys.errorUploads) as? [Double] ?? [])
+            let allowed = budget.spend(now: now)
+            defaults.set(budget.sent, forKey: Keys.errorUploads)
+            return allowed
+        }
+    }
+
     // MARK: Context
 
     func setForeground(_ foreground: Bool) {
@@ -595,6 +428,12 @@ final class LogCore: @unchecked Sendable {
         lock.withLock { state.eventId = eventId }
     }
 
+    func setScreen(_ screen: String?) {
+        lock.withLock { state.screen = screen }
+    }
+
+    var anonymousID: String { lock.withLock { state.anonId } }
+
     private func setNet(_ net: String, constrained: Bool, expensive: Bool) {
         let changed = lock.withLock { () -> Bool in
             guard state.net != net else { return false }
@@ -602,7 +441,7 @@ final class LogCore: @unchecked Sendable {
             return true
         }
         if changed {
-            AppLog.info(.net, "net.reachability", "Network: \(net)", [
+            AppLog.info(.netReachability, "Network: \(net)", [
                 "net": .string(net), "constrained": .bool(constrained), "expensive": .bool(expensive),
             ])
         }
@@ -655,7 +494,7 @@ final class LogCore: @unchecked Sendable {
         if let until, let code = defaults.string(forKey: Keys.debugCode), Date(timeIntervalSince1970: until) > .now {
             let since = (defaults.object(forKey: Keys.debugSince) as? Double).map(Date.init(timeIntervalSince1970:))
             activate(LogUploadSession(code: code, reason: "debug_mode"), until: Date(timeIntervalSince1970: until), since: since)
-            AppLog.notice(.logging, "logging.debug_mode", "Debug mode still on after a restart", [
+            AppLog.notice(.loggingDebugMode, "Debug mode still on after a restart", [
                 "on": true, "reason": "restart", "minutes": .int(Int((until - Date.now.timeIntervalSince1970) / 60)),
             ])
         } else if until != nil {
@@ -677,7 +516,7 @@ final class LogCore: @unchecked Sendable {
         defaults.set(until.timeIntervalSince1970, forKey: Keys.debugUntil)
         defaults.set(since.timeIntervalSince1970, forKey: Keys.debugSince)
         activate(LogUploadSession(code: code, reason: "debug_mode"), until: until, since: since)
-        AppLog.notice(.logging, "logging.debug_mode", "Debug mode on for 10 minutes", [
+        AppLog.notice(.loggingDebugMode, "Debug mode on for 10 minutes", [
             "on": true, "reason": "user", "minutes": .int(Int(LogPolicy.debugModeDuration / 60)),
         ])
         return debugStatus
@@ -691,11 +530,11 @@ final class LogCore: @unchecked Sendable {
             return session
         }
         guard let session else { return }
-        AppLog.notice(.logging, "logging.debug_mode", "Debug mode off", ["on": false, "reason": .string(expired ? "expired" : "user")])
+        AppLog.notice(.loggingDebugMode, "Debug mode off", ["on": false, "reason": .string(expired ? "expired" : "user")])
         lock.withLock {
             state.session = nil
             state.debugUntil = nil
-            state.level = LogPolicy.baseLevel
+            state.diskLevel = LogPolicy.baseLevel
         }
         clearDebugDefaults()
         Task.detached(priority: .utility) {
@@ -714,12 +553,15 @@ final class LogCore: @unchecked Sendable {
         lock.withLock {
             state.session = session
             state.debugUntil = until
-            state.level = .debug
+            state.diskLevel = .debug
+            // Everything is uploaded under the session meanwhile: no separate error uploads.
+            state.errors = ErrorReportBuffer()
         }
         let cursor = Self.cursor
         let sinceStamp = since.map { timestamp.format($0) }
+        let env = environment
         queue.async {
-            self.store.beginPending(after: cursor, since: sinceStamp)
+            self.store.beginPending(after: cursor, since: sinceStamp, source: env.source, env: env.env)
         }
         Task.detached(priority: .utility) { await LogUploader.shared.start() }
         if let until {
@@ -817,7 +659,7 @@ enum AppSignpost {
         pointsOfInterest.endInterval(interval.name.signpostName, interval.poiState)
         MainThreadWatchdog.noteEnd(interval.name.rawValue)
         let ms = interval.elapsedMs
-        AppLog.debug(.perf, "perf.signpost", "\(interval.name.rawValue) in \(ms) ms",
+        AppLog.debug(.perfSignpost, "\(interval.name.rawValue) in \(ms) ms",
                      fields().merging(["name": .string(interval.name.rawValue), "ms": .int(ms)]) { _, new in new })
         return ms
     }
@@ -862,7 +704,7 @@ enum LaunchTiming {
         let ms = start.map { max(0, Int(Date.now.timeIntervalSince($0) * 1000)) } ?? 0
         if let signpost { AppSignpost.end(signpost, ["kind": "cold"]) }
         signpost = nil
-        AppLog.info(.lifecycle, "lifecycle.launch", "Cold launch in \(ms) ms",
+        AppLog.info(.lifecycleLaunch, "Cold launch in \(ms) ms",
                     ["kind": "cold", "ms": .int(ms), "prewarmed": .bool(isPrewarmed)])
         PerfMetrics.shared.record(.perfLaunchCold, detail: PerfBucket.launch(ms: ms))
     }
@@ -871,7 +713,7 @@ enum LaunchTiming {
     static func scenePhaseChanged(background: Bool, active: Bool) {
         if background {
             if !wasInBackground {
-                AppLog.info(.lifecycle, "lifecycle.background", "To the background",
+                AppLog.info(.lifecycleBackground, "To the background",
                             ["fg_s": .int(Int(Date.now.timeIntervalSince(foregroundAt)))])
                 backgroundAt = .now
             }
@@ -887,9 +729,9 @@ enum LaunchTiming {
         let ms = (ContinuousClock.now - resumeStart).wholeMilliseconds
         self.resumeStart = nil
         foregroundAt = .now
-        AppLog.info(.lifecycle, "lifecycle.foreground", "Back in the foreground",
+        AppLog.info(.lifecycleForeground, "Back in the foreground",
                     ["since_bg_s": .int(backgroundAt.map { Int(Date.now.timeIntervalSince($0)) } ?? 0)])
-        AppLog.info(.lifecycle, "lifecycle.launch", "Warm launch in \(ms) ms", ["kind": "warm", "ms": .int(ms)])
+        AppLog.info(.lifecycleLaunch, "Warm launch in \(ms) ms", ["kind": "warm", "ms": .int(ms)])
         PerfMetrics.shared.record(.perfLaunchWarm, detail: PerfBucket.launch(ms: ms))
     }
 
@@ -953,7 +795,7 @@ enum MainThreadWatchdog {
                     answered.wait()
                     let ms = Int(Date().timeIntervalSince(sent) * 1000)
                     let signpost = signpostAtSend ?? current
-                    AppLog.warning(.perf, "perf.hang", "Main thread busy for \(ms) ms", {
+                    AppLog.warning(.perfHang, "Main thread busy for \(ms) ms", {
                         var fields: LogFields = ["ms": .int(ms)]
                         if let signpost { fields["signpost"] = .string(signpost) }
                         return fields

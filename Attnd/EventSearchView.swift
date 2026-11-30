@@ -120,7 +120,7 @@ struct EventSearchView: View {
             let results = fallback?.results ?? typed
             List {
                 if query.isEmpty {
-                    suggestions
+                    suggestions(now: now)
                 } else {
                     if let fallback, !fallback.results.isEmpty {
                         Section {
@@ -168,8 +168,8 @@ struct EventSearchView: View {
     // MARK: Suggestions
 
     @ViewBuilder
-    private var suggestions: some View {
-        let items = appState.currentBundle.map(EventSearch.suggestions) ?? []
+    private func suggestions(now: Date) -> some View {
+        let items = appState.currentBundle.map { EventSearch.suggestions($0, now: now) } ?? []
         if !items.isEmpty || appState.hasHearts {
             Section {
                 if appState.hasHearts {

@@ -1,0 +1,17 @@
+# Config for scripts/docs/check.py (the same script as attnd-web's; see ../Attnd-Web/docs/README.md → Keeping docs true).
+[repo]
+name = "attnd-ios"
+
+[budgets]
+claude_md_lines = 200
+doc_chars = 40000
+
+[coverage]
+include = ["**"]
+exclude = ["docs/**", "CLAUDE.md", ".claude/**"]
+
+[paths]
+allow_missing = ["previous.jsonl", "Config/Secrets.xcconfig", "report.txt", "qr.svg"]
+
+[must_list]
+"docs/files.md" = ["Attnd/**/*.swift"]

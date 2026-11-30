@@ -227,8 +227,13 @@ struct LogExport: Transferable {
 
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(exportedContentType: contentType) { export in
-            AppLog.info(.logging, "logging.export", "Logs shared", ["entries": .int(export.records.count)])
+            AppLog.info(.loggingExport, "Logs shared", ["entries": .int(export.records.count)])
             return SentTransferredFile(try LogStore.exportFile(export.records))
         }
     }
+}
+
+extension LogRecord {
+    /// The record's time as a Date (the viewer's time column); nil when `ts` isn't ISO 8601.
+    var date: Date? { ISODate.parse(ts) }
 }

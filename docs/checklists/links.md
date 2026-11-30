@@ -1,8 +1,15 @@
-# Links, App Clip and AASA checklist (batch 7, Nov 22, 2026)
+---
+kind: reference
+summary: Manual checks for Universal Links, the App Clip card and /p/ links across app, clip and Android.
+read-when: testing link handling by hand
+owns:
+---
+
+# Links, App Clip and AASA checklist 
 
 One run before a release, on a phone with the TestFlight build and one without Attnd installed.
 
-## Checked from the server (Nov 22, 2026)
+## Checked from the server 
 
 | Check | attnd.app | dev.attnd.app |
 |---|---|---|

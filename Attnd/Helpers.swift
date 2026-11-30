@@ -464,6 +464,8 @@ enum DeviceIdentity {
 }
 
 struct SupportInfo: Hashable, Sendable {
+    /// The legal entity that provides Attnd (attnd-web `LEGAL_NAME`; owner, Nov 29, 2026): the LLC, never a person.
+    static let legalName = "Attnd, LLC"
     var appVersion: String
     var buildNumber: String
     var serverHost: String

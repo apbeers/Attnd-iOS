@@ -552,7 +552,7 @@ private struct ClusterBadge: View {
             Text("\(count)")
                 .font(.subheadline.bold())
                 .monospacedDigit()
-                .foregroundStyle(.white)
+                .onTintForeground(fallback: .white) // white or ink on the tint (WCAG)
                 .frame(minWidth: 36, minHeight: 36)
                 .padding(.horizontal, 4)
                 .background(Circle().fill(.tint))
@@ -719,7 +719,7 @@ enum MapRenderTiming {
         done = true
         self.interval = nil
         let ms = AppSignpost.end(interval, ["pins": .int(pins)])
-        AppLog.info(.map, "map.first_render", "Map ready in \(ms) ms", ["ms": .int(ms), "pins": .int(pins), "clustered": .bool(clustered)])
+        AppLog.info(.mapFirstRender, "Map ready in \(ms) ms", ["ms": .int(ms), "pins": .int(pins), "clustered": .bool(clustered)])
         PerfMetrics.shared.record(.perfMapFirstRender, detail: PerfBucket.mapFirstRender(ms: ms))
     }
 }

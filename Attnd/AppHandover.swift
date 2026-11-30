@@ -171,6 +171,7 @@ final class AssistantFiles: @unchecked Sendable {
             }
             return true
         } catch {
+            AppLog.caught(error, .storage, "handover_write")
             return false
         }
     }

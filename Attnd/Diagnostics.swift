@@ -70,7 +70,7 @@ final class LogStore: @unchecked Sendable {
                 // Drop a block (not one line at a time), so the line below doesn't trip it again.
                 let dropped = min(pending.count, pending.count - Self.maxPending + 500)
                 pending.removeFirst(dropped)
-                AppLog.warning(.logging, "logging.dropped", "\(dropped) log lines dropped before upload", [
+                AppLog.warning(.loggingDropped, "\(dropped) log lines dropped before upload", [
                     "count": .int(dropped), "reason": "cap",
                 ])
             }
@@ -128,6 +128,7 @@ final class LogStore: @unchecked Sendable {
     private struct SequenceOnly: Decodable {
         var seq: Int
         var ts: String?
+        var v: Int?
     }
 
     private func diskLines() -> [Data] {
@@ -149,12 +150,18 @@ final class LogStore: @unchecked Sendable {
     // MARK: Pending uploads
 
     /// Starts collecting lines for upload: those on disk after `cursor` (and from `since`), then
-    /// every new one.
-    func beginPending(after cursor: Int, since: String?) {
+    /// every new one. Lines an older build wrote (v1) are brought to v2 (`source`, `env`).
+    func beginPending(after cursor: Int, since: String?, source: String = "ios", env: String = "dev") {
         var lines: [PendingLine] = []
         for line in diskLines() {
             guard let head = try? decoder.decode(SequenceOnly.self, from: line), head.seq > cursor else { continue }
             if let since, (head.ts ?? "") < since { continue }
+            if (head.v ?? 1) < LogCatalogue.recordVersion {
+                guard let old = try? decoder.decode(LogRecord.self, from: line),
+                      let upgraded = try? encoder.encode(old.upgraded(source: source, env: env)) else { continue }
+                lines.append(PendingLine(seq: head.seq, line: upgraded))
+                continue
+            }
             lines.append(PendingLine(seq: head.seq, line: line))
         }
         lines.sort { $0.seq < $1.seq }
@@ -201,32 +208,7 @@ final class LogStore: @unchecked Sendable {
     }
 }
 
-// MARK: - Upload (API-013)
-
-/// Body of `POST /api/v2/diagnostics/logs/` (gzip): the header fields, then `entries` spliced
-/// in from the stored lines unchanged.
-struct LogUploadHeader: Encodable, Sendable {
-    var session: String
-    var platform = "ios"
-    var app: String
-    var build: String
-    var os: String
-    var model: String
-    var reason: String
-
-    /// `{"session":…, …, "entries":[<line>,<line>]}`
-    func body(lines: [Data]) -> Data? {
-        guard var head = try? JSONEncoder().encode(self), head.last == UInt8(ascii: "}") else { return nil }
-        head.removeLast()
-        head.append(contentsOf: Array(#","entries":["#.utf8))
-        for (index, line) in lines.enumerated() {
-            if index > 0 { head.append(UInt8(ascii: ",")) }
-            head.append(line)
-        }
-        head.append(contentsOf: Array("]}".utf8))
-        return head
-    }
-}
+// MARK: - Upload (API-013, record format v2; the body is `LogUploadHeader`, LogModel.swift)
 
 /// Uploads pending log lines while a session runs: every ~10 s in debug mode, every ~30 s (or
 /// 200 records) in Dev builds, and when the app goes to the background (API_V2.md → Diagnostics).
@@ -274,12 +256,75 @@ actor LogUploader {
         await upload(session)
     }
 
+    /// Not before this (a 429's `Retry-After`), for production error uploads.
+    private var errorsNotBefore = Date.distantPast
+
+    /// Production (spec §4): the records at warning or above noted since the last upload, each
+    /// with the breadcrumbs before it, as anonymous uploads of at most 51 entries (`reason: "error"`,
+    /// anon_id and session_id, no debug code; split by `ErrorReportBuffer.uploads`). Each upload is
+    /// one of the hour's 20; what the hour (or a 429) can't take, a rejected and a failed upload are
+    /// dropped, not retried.
+    func uploadErrors() async {
+        let records = LogCore.shared.takeErrorUpload()
+        guard !records.isEmpty, !ScreenshotMode.isActive, LogCore.shared.uploadSession == nil else { return }
+        let env = LogCore.shared.environment
+        let header = LogUploadHeader(
+            env: env.env, reason: "error", anonId: LogCore.shared.anonymousID, sessionId: env.sessionId,
+            app: env.app, build: env.build, os: env.os, model: env.model, session: nil
+        )
+        let uploads = ErrorReportBuffer.uploads(records)
+        for (index, upload) in uploads.enumerated() {
+            guard Date.now >= errorsNotBefore, LogCore.shared.spendErrorUpload() else {
+                let left = uploads[index...].reduce(0) { $0 + $1.count }
+                AppLog.debug(.loggingDropped, "Error upload skipped (hourly limit)", ["count": .int(left), "reason": "rate"])
+                return
+            }
+            guard await sendErrors(upload, header: header) else { return }
+        }
+    }
+
+    /// One error upload; false when the rest of the burst goes no further (a 429 or a failure).
+    private func sendErrors(_ records: [LogRecord], header: LogUploadHeader) async -> Bool {
+        let encoder = JSONEncoder()
+        let lines = records.compactMap { try? encoder.encode($0) }
+        guard let body = header.body(lines: lines), let gzipped = Gzip.compress(body) else { return true }
+        let result = await LogContext.$isUploading.withValue(true) {
+            await APIClient.shared.postDiagnostics("diagnostics/logs/", gzippedJSON: gzipped, diagSession: nil)
+        }
+        switch result {
+        case .accepted:
+            let crumbs = records.filter { $0.crumb == true }.count
+            AppLog.debug(.loggingBreadcrumbs, "Sent \(records.count - crumbs) error(s) with \(crumbs) lines before them",
+                         ["count": .int(crumbs)])
+            return true
+        case .retryAfter(let seconds):
+            errorsNotBefore = Date.now.addingTimeInterval(seconds)
+            return false
+        case .rejected(let status):
+            // The server can't use this upload (a 413 is too large): drop it, said in the logging
+            // category, which never starts an error upload itself.
+            AppLog.warning(.loggingUploadFailed, "Error upload rejected (\(status)), dropped",
+                           ["error": "rejected", "status": .int(status), "entries": .int(records.count)])
+            return true
+        case .failed:
+            // Dropped: the error is still on disk (Recent Logs) and the budget keeps a loop small.
+            return false
+        }
+    }
+
     private func upload(_ session: LogUploadSession) async {
+        await LogContext.$isUploading.withValue(true) { await uploadBatches(session) }
+    }
+
+    private func uploadBatches(_ session: LogUploadSession) async {
         guard !busy, !ScreenshotMode.isActive else { return }
         busy = true
         defer { busy = false }
         let env = LogCore.shared.environment
-        let header = LogUploadHeader(session: session.code, app: env.app, build: env.build, os: env.os, model: env.model, reason: session.reason)
+        let header = LogUploadHeader(
+            env: env.env, reason: session.reason, anonId: LogCore.shared.anonymousID, sessionId: env.sessionId,
+            app: env.app, build: env.build, os: env.os, model: env.model, session: session.code
+        )
         // A few batches per round, so a backlog drains without hogging the network.
         for _ in 0..<6 {
             guard Date.now >= notBefore else { return }
@@ -293,7 +338,7 @@ actor LogUploader {
                 entryLimit = Self.maxEntries
                 LogCore.shared.acknowledge(through: last.seq)
                 // Logged after the batch went out, so it travels in the next one (once).
-                AppLog.debug(.logging, "logging.upload", "Sent \(batch.count) log lines", [
+                AppLog.debug(.loggingUpload, "Sent \(batch.count) log lines", [
                     "entries": .int(batch.count), "bytes": .int(gzipped.count), "status": 200,
                 ])
             case .rejected(413) where batch.count > 1:
@@ -302,11 +347,11 @@ actor LogUploader {
             case .rejected(let status):
                 // The server can't use this batch: drop it rather than retry forever.
                 LogCore.shared.acknowledge(through: last.seq)
-                AppLog.warning(.logging, "logging.upload.failed", "Log batch rejected (\(status)), dropped",
+                AppLog.warning(.loggingUploadFailed, "Log batch rejected (\(status)), dropped",
                                ["error": "rejected", "status": .int(status), "entries": .int(batch.count)])
             case .retryAfter(let seconds):
                 notBefore = Date.now.addingTimeInterval(seconds)
-                AppLog.debug(.logging, "logging.upload", "Log upload deferred for \(Int(seconds)) s", [
+                AppLog.debug(.loggingUpload, "Log upload deferred for \(Int(seconds)) s", [
                     "entries": 0, "bytes": 0, "status": 429, "retry_after_s": .int(Int(seconds)),
                 ])
                 return
@@ -314,7 +359,7 @@ actor LogUploader {
                 failures += 1
                 let delay = min(600, 30 * pow(2, Double(min(failures, 5))))
                 notBefore = Date.now.addingTimeInterval(delay)
-                AppLog.warning(.logging, "logging.upload.failed", "Log upload failed (\(reason)), next try in \(Int(delay)) s",
+                AppLog.warning(.loggingUploadFailed, "Log upload failed (\(reason)), next try in \(Int(delay)) s",
                                ["error": .string(reason), "entries": .int(batch.count)])
                 return
             }
@@ -461,7 +506,7 @@ final class PerfMetrics: @unchecked Sendable {
             if waiting.count > Self.maxWaiting { waiting.removeFirst(waiting.count - Self.maxWaiting) }
             return self.observer
         }
-        AppLog.debug(.perf, "perf.metric", "\(metric.rawValue) \(detail ?? "")",
+        AppLog.debug(.perfMetric, "\(metric.rawValue) \(detail ?? "")",
                      ["name": .string(metric.rawValue), "bucket": .string(detail ?? ""), "count": .int(count)])
         observer?()
     }

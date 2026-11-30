@@ -527,10 +527,11 @@ struct TfIdfSimilarity: ItemSimilarity {
 ///    planned items: 45 minutes at the earliest of {clipped start, planned ends inside it}, each
 ///    rounded up to 5 minutes, that ends in time and overlaps nothing; a food location nearest the
 ///    item before it (ties: sort order, id), else the first food location.
-/// 11. **Reasons**, first that applies: "Liked by <n> of you" (group plans, n ≥ 2); "You liked
-///    this"; "You added this" (pinned); "Because you liked <name>" (S ≥ 0.2 from a hearted item);
-///    "Because you like <tag>"; "Because you like <category>"; "At <location>, which you liked";
-///    "Kid-friendly"; "Like <name>" (S ≥ 0.2 from `similarTo`); "Fits your day".
+/// 11. **Reasons**, first that applies: "Picked by <n> of you" (group plans, n ≥ 2); "In your
+///    schedule" (hearted = in My schedule, `MySchedule.inScheduleReason`); "You added this"
+///    (pinned); "Because <name> is in your schedule" (S ≥ 0.2 from a hearted item); "Because you
+///    asked for <tag>"; "Because you asked for <category, lower case>"; "At <location>, in your
+///    schedule"; "Kid-friendly"; "Similar to <name>" (S ≥ 0.2 from `similarTo`); "Fits your day".
 /// 12. **Swap alternatives** (≤ 3): the item's "or instead" items, then candidates (not planned,
 ///    not left out) that fit between its neighbours, by (score desc, start, id). No pace cap.
 ///    Entries that start before the day's window start (frozen by a re-solve) stay as they are.

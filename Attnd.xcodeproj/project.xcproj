@@ -102,6 +102,18 @@
             "AttndAppClip/compile-sources",
           ],
         }, {
+          "path": "LogModel.swift",
+          "target-membership": [
+            "Attnd/compile-sources",
+            "AttndAppClip/compile-sources",
+          ],
+        }, {
+          "path": "LogCatalogue.generated.swift",
+          "target-membership": [
+            "Attnd/compile-sources",
+            "AttndAppClip/compile-sources",
+          ],
+        }, {
           "path": "Diagnostics.swift",
           "target-membership": [
             "Attnd/compile-sources",
@@ -194,6 +206,7 @@
         { "path": "Component.swift", "target-membership": [ "Attnd/compile-sources", "AttndAppClip/compile-sources" ] },
         { "path": "ConversationContext.swift", "target-membership": [ "Attnd/compile-sources", "AttndAppClip/compile-sources" ] },
         { "path": "ThemeColors.swift", "target-membership": [ "Attnd/compile-sources", "AttndAppClip/compile-sources" ] },
+        { "path": "ThemeContrast.swift", "target-membership": [ "Attnd/compile-sources", "AttndAppClip/compile-sources" ] },
         { "path": "DuoFeatures.swift", "target-membership": [ "Attnd/compile-sources", "AttndAppClip/compile-sources" ] },
         { "path": "DuoViews.swift", "target-membership": [ "Attnd/compile-sources", "AttndAppClip/compile-sources" ] },
         {
@@ -302,6 +315,7 @@
         { "path": "EventSearchTests.swift", "target-membership": [ "AttndTests/compile-sources" ] },
         { "path": "GlanceTests.swift", "target-membership": [ "AttndTests/compile-sources" ] },
         { "path": "LoggingTests.swift", "target-membership": [ "AttndTests/compile-sources" ] },
+        { "path": "LogCatalogueTests.swift", "target-membership": [ "AttndTests/compile-sources" ] },
         { "path": "LiveFollowTests.swift", "target-membership": [ "AttndTests/compile-sources" ] },
         { "path": "ModelDecodingTests.swift", "target-membership": [ "AttndTests/compile-sources" ] },
         { "path": "PlannerFixture.swift", "target-membership": [ "AttndTests/compile-sources" ] },

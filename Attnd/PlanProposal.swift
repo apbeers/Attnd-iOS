@@ -14,7 +14,8 @@
 //     nil = first of the day) and the diff pill ("−2 items, +1 lunch break").
 //   - `ProposalReply.parse` reads what is typed while a proposal is shown: "yes" / "do it" /
 //     "apply" → option 1, "the second one" / "option 3" / "#2" / "last" → that option, "no" /
-//     "cancel" / "never mind" → cancel; anything else is a new turn (and clears the proposal).
+//     "cancel" / "never mind" → cancel, an option that isn't there → "There are only N options."
+//     (the proposal stays); anything else is a new turn (and clears the proposal).
 
 import Foundation
 
@@ -169,43 +170,57 @@ struct PlanPreview: Hashable, Sendable {
 enum ProposalReply: Hashable, Sendable {
     case apply(Int)
     case cancel
+    /// An option number that isn't there ("option 5" of 3): the text says so and the proposal stays.
+    case invalid(String)
     /// Not an answer: a new turn (which clears the proposal).
     case none
 
+    // The shared word lists (shared assistant §9; Android `ProposalReply` has the same).
     private static let yes: Set<String> = [
-        "yes", "y", "yep", "yeah", "yup", "sure", "ok", "okay", "do it", "do that", "apply", "apply it", "go ahead",
-        "sounds good", "please", "yes please", "that one", "let s do it", "lets do it", "perfect", "great", "confirm",
+        "yes", "y", "yeah", "yep", "yup", "sure", "ok", "okay", "do it", "do that", "apply", "apply it", "go ahead",
+        "sounds good", "please", "yes please", "that one", "this one", "lets do it", "let s do it", "perfect", "great", "confirm",
     ]
     private static let no: Set<String> = [
-        "no", "n", "nope", "nah", "cancel", "never mind", "nevermind", "stop", "forget it", "not now", "don t", "no thanks", "keep it",
+        "no", "n", "nope", "nah", "cancel", "never mind", "nevermind", "stop", "forget it", "not now", "no thanks",
+        "no thank you", "don t", "dont", "not that", "leave it", "keep it",
     ]
-    private static let ordinals: [String: Int] = [
-        "1": 1, "one": 1, "first": 1, "1st": 1,
-        "2": 2, "two": 2, "second": 2, "2nd": 2,
-        "3": 3, "three": 3, "third": 3, "3rd": 3,
-        "4": 4, "four": 4, "fourth": 4, "4th": 4,
-    ]
+    private static let ordinals: [String: Int] = {
+        var map: [String: Int] = [:]
+        let words = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"]
+        let short = ["1st", "2nd", "3rd", "4th", "5th", "6th", "7th", "8th", "9th", "10th"]
+        for (i, w) in words.enumerated() { map[w] = i + 1 }
+        for (i, w) in short.enumerated() { map[w] = i + 1 }
+        return map
+    }()
+    private static let numbers: [String: Int] = {
+        let words = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
+        return Dictionary(uniqueKeysWithValues: words.enumerated().map { ($1, $0 + 1) })
+    }()
+    private static let prefix = #"^(?:(?:yes|ok|okay)\s+)?(?:(?:let s |lets )?(?:go with|take|pick|choose|use|apply|add|do)\s+)?(?:the\s+)?"#
 
-    /// `options`: how many the proposal has. An option number out of range → none.
+    /// yes / do it / … → option 1; "the second (one)", "2nd", "option 3", "option two", "number 2", "#2", "2",
+    /// "the last one", "go with / take / pick / choose / use the first" → that option; no / cancel / … →
+    /// cancel; an option number that isn't there → invalid ("There are only 3 options." / "There's only one
+    /// suggestion."); anything else → none. `options`: how many the proposal has.
     static func parse(_ input: String, options: Int) -> ProposalReply {
-        let cmd = AssistantRouter.command(input.replacingOccurrences(of: "#", with: " "))
+        let cmd = AssistantRouter.command(input.replacingOccurrences(of: "#", with: " number "))
         if cmd.isEmpty || options <= 0 { return .none }
-        if yes.contains(cmd) { return .apply(0) }
         if no.contains(cmd) { return .cancel }
-        // "the second one", "option 3", "number 2", "#2", "2", "the last one", "go with the first".
-        guard let m = Rx.find(#"^(?:(?:let s |lets )?(?:go with|take|pick|choose|use|apply|add|do)\s+)?(?:the\s+)?(?:option|number|no|choice)?\s*(\w+)(?:\s+(?:one|option))?(?:\s+please)?$"#, cmd) else {
-            return .none
+        if yes.contains(cmd) { return .apply(0) }
+        var number: Int?
+        if let m = Rx.find(prefix + #"(\w+)(?:\s+(?:one|option|choice))?(?:\s+please)?$"#, cmd) {
+            number = m[1] == "last" ? Optional(options) : ordinals[m[1]]
         }
-        let word = m[1]
-        let index: Int
-        if word == "last" {
-            index = options
-        } else if let n = ordinals[word] {
-            index = n
-        } else {
-            return .none
+        if number == nil,
+           let m = Rx.find(prefix + #"(?:(?:option|number|choice)\s+(\w+)|no\s+(\d{1,2})|(\d{1,2}|\w+))(?:\s+please)?$"#, cmd),
+           let word = m.dropFirst().first(where: { !$0.isEmpty }) {
+            number = Int(word) ?? numbers[word]
         }
-        return index >= 1 && index <= options ? .apply(index - 1) : .none
+        guard let number else { return .none }
+        guard number >= 1 && number <= options else {
+            return .invalid(options == 1 ? "There's only one suggestion." : "There are only \(options) options.")
+        }
+        return .apply(number - 1)
     }
 }
 

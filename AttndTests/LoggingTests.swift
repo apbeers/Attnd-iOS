@@ -77,23 +77,26 @@ final class LoggingTests: XCTestCase {
         XCTAssertFalse(info.plainText.contains("D-"))
     }
 
-    // MARK: - Record format (v = 1)
+    // MARK: - Record format (v = 2)
 
     private func record(seq: Int, level: LogLevel = .debug, ts: String? = nil, msg: String = "hello") -> LogRecord {
         LogRecord(
             ts: ts ?? Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(.now), monoMs: 523_101, seq: seq,
-            level: level, cat: .net, event: "net.request.finished", msg: msg, f: ["status": 304, "ms": 182, "not_modified": true],
+            level: level, cat: .net, event: LogEvent.netRequestFinished.rawValue, msg: msg,
+            f: ["status": 304, "ms": 182, "not_modified": true], env: "prod",
             app: "2.0.131", build: "131", os: "iOS 27.2", model: "iPhone18,1", state: "fg", net: "wifi",
-            eventId: 5, diag: nil
+            eventId: 5
         )
     }
 
     func testRecordEncoding_WireKeys() throws {
         let data = try JSONEncoder().encode(record(seq: 4182))
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertEqual(Set(json.keys), ["v", "ts", "mono_ms", "seq", "level", "cat", "event", "msg", "f", "app", "build",
-                                         "os", "model", "state", "net", "event_id"])
-        XCTAssertEqual(json["v"] as? Int, 1)
+        XCTAssertEqual(Set(json.keys), ["v", "ts", "mono_ms", "seq", "level", "cat", "event", "msg", "f", "source", "env",
+                                         "app", "build", "os", "model", "state", "net", "event_id"])
+        XCTAssertEqual(json["v"] as? Int, 2)
+        XCTAssertEqual(json["source"] as? String, "ios")
+        XCTAssertEqual(json["env"] as? String, "prod")
         XCTAssertEqual(json["level"] as? String, "debug")
         XCTAssertEqual(json["cat"] as? String, "net")
         XCTAssertEqual(json["mono_ms"] as? Int, 523_101)
@@ -121,7 +124,7 @@ final class LoggingTests: XCTestCase {
         XCTAssertTrue(LogLevel.warning > .info)
         XCTAssertEqual(LogCategory.allCases.map(\.rawValue), [
             "net", "push", "background", "live", "location", "map", "planner", "assistant", "search", "storage", "ui",
-            "perf", "auth", "lifecycle", "logging",
+            "perf", "auth", "lifecycle", "logging", "tickets",
         ])
         XCTAssertEqual(record(seq: 1).compactFields, "ms=182 not_modified=true status=304")
     }
@@ -200,12 +203,15 @@ final class LoggingTests: XCTestCase {
     // MARK: - Upload body and Retry-After
 
     func testUploadBody_SplicesLines() throws {
-        let header = LogUploadHeader(session: "D-7K3QX", app: "2.0.131", build: "131", os: "iOS 27.2", model: "iPhone18,1", reason: "debug_mode")
+        let header = LogUploadHeader(env: "prod", reason: "debug_mode", anonId: "9f2c41d07a3b5e68", sessionId: "1b7e000000000000",
+                                     app: "2.0.131", build: "131", os: "iOS 27.2", model: "iPhone18,1", session: "D-7K3QX")
         let lines = try [record(seq: 1), record(seq: 2)].map { try JSONEncoder().encode($0) }
         let body = try XCTUnwrap(header.body(lines: lines))
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
         XCTAssertEqual(json["session"] as? String, "D-7K3QX")
-        XCTAssertEqual(json["platform"] as? String, "ios")
+        XCTAssertEqual(json["v"] as? Int, 2)
+        XCTAssertEqual(json["source"] as? String, "ios")
+        XCTAssertEqual(json["anon_id"] as? String, "9f2c41d07a3b5e68")
         XCTAssertEqual(json["reason"] as? String, "debug_mode")
         let entries = try XCTUnwrap(json["entries"] as? [[String: Any]])
         XCTAssertEqual(entries.map { $0["seq"] as? Int }, [1, 2])
@@ -279,11 +285,37 @@ final class LoggingTests: XCTestCase {
         XCTAssertEqual(store.records().map(\.seq), [1, 2, 3, 4, 5])
     }
 
-    func testPolicy_ReleaseKeepsErrorsOnly() {
+    func testPolicy_ReleaseKeepsErrorsOnDiskAndBreadcrumbsInMemory() {
+        XCTAssertEqual(LogPolicy.breadcrumbLevel, .debug)
+        XCTAssertEqual(LogPolicy.errorUploadLevel, .warning)
+        XCTAssertEqual(LogPolicy.env(developerBuild: false, serverHost: "attnd.app"), "prod")
+        XCTAssertEqual(LogPolicy.env(developerBuild: false, serverHost: "dev.attnd.app"), "dev")
+        XCTAssertEqual(LogPolicy.env(developerBuild: true, serverHost: "attnd.app"), "dev")
         XCTAssertEqual(LogPolicy.captureLevel(developerBuild: false), .error)
         XCTAssertEqual(LogPolicy.captureLevel(developerBuild: true), .debug)
         XCTAssertTrue(LogLevel.fault >= LogPolicy.captureLevel(developerBuild: false))
         XCTAssertFalse(LogLevel.warning >= LogPolicy.captureLevel(developerBuild: false))
+    }
+
+    func testStore_OlderLinesUploadAsV2() throws {
+        let store = try makeStore()
+        var old = record(seq: 1)
+        old.v = 1
+        store.append(old)
+        store.append(record(seq: 2))
+        store.beginPending(after: 0, since: nil, source: "ios", env: "prod")
+        let lines = store.batch().map(\.line)
+        let decoded = try lines.map { try JSONDecoder().decode(LogRecord.self, from: $0) }
+        XCTAssertEqual(decoded.map(\.seq), [1, 2])
+        XCTAssertEqual(decoded.map(\.v), [2, 2])
+    }
+
+    func testCaughtErrorInfo() {
+        let info = LogRedaction.errorInfo(URLError(.timedOut), where: "bundle_refresh")
+        XCTAssertEqual(info.type, "URLError")
+        XCTAssertEqual(info.domain, NSURLErrorDomain)
+        XCTAssertEqual(info.code, URLError.Code.timedOut.rawValue)
+        XCTAssertEqual(info.`where`, "bundle_refresh")
     }
 
     func testStore_BatchRespectsByteLimit() throws {

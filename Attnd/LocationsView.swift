@@ -420,7 +420,7 @@ struct SearchUsageCounting: ViewModifier {
             let started = ContinuousClock.now
             let results = index.search(query, now: .now).count
             let ms = (ContinuousClock.now - started).wholeMilliseconds
-            AppLog.debug(.search, "search.query", "Search: \(results) results in \(ms) ms", LogRedaction.textFields(query).merging([
+            AppLog.debug(.searchQuery, "Search: \(results) results in \(ms) ms", LogRedaction.textFields(query).merging([
                 "results": .int(results), "ms": .int(ms), "source": .string(source),
                 "time_words": .bool(!EventSearch.parse(query).timeFilters.isEmpty),
             ]) { _, new in new })
@@ -442,6 +442,9 @@ struct CategoryChips: View {
     /// The "My Schedule" toggle chip (places in My schedule), first in the row (nil: not shown).
     /// Places and the Map always show it (their empty state explains it).
     var heartedOnly: Binding<Bool>? = nil
+
+    /// Text on the tinted selected chip (white or ink, the WCAG rule).
+    @Environment(\.onTint) private var onTint
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -514,10 +517,10 @@ struct CategoryChips: View {
 
     private func chipForeground(isSelected: Bool) -> AnyShapeStyle {
         switch (floating, isSelected) {
-        case (true, true):  return AnyShapeStyle(Color.white)
+        case (true, true):  return AnyShapeStyle(onTint ?? Color.white)
         case (true, false): return AnyShapeStyle(Color.primary)
-        // In the list the system styles apply (tint text on bordered, white on prominent).
-        case (false, true): return AnyShapeStyle(Color.white)
+        // In the list: tint text on bordered, the on-tint colour on prominent.
+        case (false, true): return AnyShapeStyle(onTint ?? Color.white)
         case (false, false): return AnyShapeStyle(.tint)
         }
     }
@@ -773,7 +776,7 @@ struct LocationDetailView: View {
     /// today's screen), in order; each draws only when the place has its data. The header's image
     /// always sits at the top, full width.
     private func detailContent(now: Date) -> some View {
-        let within = location.coordinate.flatMap { appState.userLocation.direction(to: $0)?.meters }.map { $0 <= 8_000 } ?? false
+        let within = ScreenFacts.withinWalk(distanceMeters: location.coordinate.flatMap { appState.userLocation.direction(to: $0)?.meters })
         let sections = appState.screenSections(.placeDetail, now: now, subject: ScreenFacts.subject(location)) { bundle, state in
             var walking = state
             walking.withinWalk = within
@@ -939,6 +942,7 @@ struct LocationDetailView: View {
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(.glassProminent)
+        .onTintForeground()
         .controlSize(.large)
     }
 
@@ -1032,6 +1036,7 @@ private struct PlaceWalkMapCard: View {
                     Label("Directions", systemImage: "arrow.triangle.turn.up.right.diamond.fill")
                 }
                 .buttonStyle(.glassProminent)
+                .onTintForeground()
                 .controlSize(.small)
                 .accessibilityHint("Opens walking directions in Maps.")
             }

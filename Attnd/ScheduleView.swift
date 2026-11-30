@@ -623,7 +623,7 @@ private struct MyScheduleSection: View {
                         ScrollView {
                             if let link = appState.assistant.shareLink("schedule") {
                                 ShareCard(title: link.title, url: link.url,
-                                          subtitle: "\(link.items) items, read-only. Friends can use it or merge it with theirs.")
+                                          subtitle: "\(link.items) \(link.items == 1 ? "item" : "items"), read-only. Friends can use it or merge it with theirs.")
                                     .padding()
                                     .task(id: link.url) { appState.assistant.logShare("schedule", url: link.url, items: link.items) }
                             }

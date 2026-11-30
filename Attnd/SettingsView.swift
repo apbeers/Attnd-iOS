@@ -150,7 +150,7 @@ struct SettingsView: View {
             } header: {
                 Text("About & Support")
             } footer: {
-                Text("If you contact support, share the support code or the copied info. It identifies this device's app install, not you. A debug code identifies only one debug-logging session.")
+                Text("If you contact support, share the support code or the copied info. It identifies this device's app install, not you. A debug code identifies only one debug-logging session.\n\nAttnd is a service of \(SupportInfo.legalName). © \(Calendar.current.component(.year, from: .now).formatted(.number.grouping(.never))) \(SupportInfo.legalName).")
             }
 
             // MARK: - Leave Event
@@ -268,7 +268,7 @@ private struct LiveFollowSection: View {
         } header: {
             Text("Lock Screen")
         } footer: {
-            Text("Shows what's on now and next from your schedule (or the whole event's) on the Lock Screen and in the Dynamic Island, from 2 hours before your first item.")
+            Text("Shows what's on now and next from your schedule (or the whole event's) on the Lock Screen and in the Dynamic Island, from 2 hours before your first item, plus a reminder before each item in your schedule unless you turned reminders off.")
         }
         .onAppear { refreshToken += 1 }
         .onChange(of: scenePhase) { _, phase in

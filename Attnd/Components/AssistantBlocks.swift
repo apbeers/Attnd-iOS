@@ -417,6 +417,7 @@ struct PlanDiffView: View {
                     if let onApply, !rows.isEmpty {
                         Button("Apply", systemImage: "checkmark", action: onApply)
                             .buttonStyle(.borderedProminent)
+                            .onTintForeground()
                     }
                 case .applied:
                     Label("Applied", systemImage: "checkmark.circle.fill")
@@ -460,7 +461,7 @@ enum SettingCardKind: String, CaseIterable, Hashable, Sendable {
         case .followLockScreen:
             return "What's on now and next from your schedule, on the Lock Screen and in the Dynamic Island."
         case .reminders:
-            return "A reminder before anything in your schedule (15 minutes unless you change it). Comes with notifications."
+            return "A reminder before anything in your schedule (15 minutes unless you change it)."
         case .notifications:
             return "Set-time changes and urgent news from the organizers."
         }
@@ -501,8 +502,8 @@ struct SettingCard: View {
     }
 }
 
-/// A `SettingCard` wired to AppState: Follow on Lock Screen, and the
-/// notification opt-in, which also carries reminders on iOS (asks for permission when needed).
+/// A `SettingCard` wired to AppState: Follow on Lock Screen, the event's reminders and the
+/// organizer's notifications (the last two ask for permission when needed).
 struct AppSettingCard: View {
     let kind: SettingCardKind
 
@@ -515,7 +516,15 @@ struct AppSettingCard: View {
             SettingCard(kind: kind, isOn: appState.followsOnLockScreen) { on in
                 appState.setFollowOnLockScreen(on)
             }
-        case .reminders, .notifications:
+        case .reminders:
+            SettingCard(kind: kind, isOn: appState.remindersOn, isBusy: busy) { on in
+                busy = true
+                Task {
+                    _ = await appState.setReminders(on)
+                    busy = false
+                }
+            }
+        case .notifications:
             SettingCard(kind: kind, isOn: appState.notificationsEnabled, isBusy: busy) { on in
                 busy = true
                 Task {
@@ -640,6 +649,7 @@ struct ConfirmChip: View {
                 HStack(spacing: 8) {
                     Button(confirmTitle, action: onConfirm)
                         .buttonStyle(.borderedProminent)
+                        .onTintForeground()
                     Button(cancelTitle, action: onCancel)
                         .buttonStyle(.bordered)
                 }

@@ -1,7 +1,7 @@
 // PlanStore.swift
 // Attnd (app + App Clip)
 //
-// One list (owner, Nov 22, 2026; Attnd-Web docs/specs/one_list_spec.md): My schedule is the only
+// One list (owner, Nov 22, 2026; Attnd-Web docs/shared/my-schedule.md): My schedule is the only
 // stored list; the planner proposes edits to it.
 //
 //   - PlanStore: the planner's working state for the current event: the derived day view `plan`
@@ -128,6 +128,21 @@ final class PlanStore {
 // MARK: - Planner actions
 
 extension AppState {
+    /// The filled heart's Remove from My Schedule: removes it, with an Undo toast (a menu item gives
+    /// no other feedback; same as Android).
+    func removeFromScheduleWithUndo(_ target: SearchTarget) {
+        guard currentEvent != nil, isInSchedule(target) else { return }
+        let name: String?
+        switch target {
+        case .scheduleItem(let id): name = schedule.first { $0.id == id }?.name
+        case .location(let id): name = location(id: id)?.name
+        default: name = nil
+        }
+        removeFromSchedule(target)
+        guard !isInSchedule(target) else { return }
+        showUndo(MyScheduleTitle.removed(name)) { [weak self] in _ = self?.undoScheduleChange() }
+    }
+
     static let nothingFitsMessage = "Nothing on the schedule fits that. Try another day or fewer limits."
     static let alreadyInScheduleMessage = "Everything that fits is already in your schedule."
 
@@ -157,7 +172,7 @@ extension AppState {
         planner.isPlanning = true
         planner.error = nil
         defer { planner.isPlanning = false }
-        AppLog.info(.planner, "planner.request", "Plan request", LogRedaction.textFields(trimmed))
+        AppLog.info(.plannerRequest, "Plan request", LogRedaction.textFields(trimmed))
         let now = Date.now
         let rules = PlanRequest.heuristic(trimmed, bundle: bundle, now: now)
         let modelStarted = ContinuousClock.now
@@ -172,7 +187,7 @@ extension AppState {
             model = nil
         }
         let modelMs = (ContinuousClock.now - modelStarted).wholeMilliseconds
-        AppLog.info(.planner, "planner.extract", "Preferences read in \(modelMs) ms", [
+        AppLog.info(.plannerExtract, "Preferences read in \(modelMs) ms", [
             "ms": .int(modelMs), "ok": .bool(model != nil), "model": .string(model != nil ? "foundation_models" : "rules"),
             "liked_tags": .int(model?.likedTags.count ?? rules.likedTags.count),
             "disliked_tags": .int(model?.dislikedTags.count ?? rules.dislikedTags.count),
@@ -192,7 +207,7 @@ extension AppState {
             planner.error = Self.alreadyInScheduleMessage
         }
         PerfMetrics.shared.record(.perfPlannerMs, detail: PerfBucket.planner(ms: ms))
-        AppLog.info(.planner, "planner.run", "Plan with \(plan.itemIds.count) items in \(ms) ms", [
+        AppLog.info(.plannerRun, "Plan with \(plan.itemIds.count) items in \(ms) ms", [
             "ms": .int(ms), "items": .int(plan.itemIds.count), "days": .int(plan.days.count),
             "pace": .string(String(describing: preferences.pace)),
         ])

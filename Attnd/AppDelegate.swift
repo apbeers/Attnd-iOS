@@ -34,7 +34,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     ) -> Bool {
         AppLog.setForeground(application.applicationState != .background)
         if application.applicationState == .background {
-            AppLog.info(.background, "background.wake", "Launched in the background", ["reason": .string(Self.launchReason(launchOptions))])
+            AppLog.info(.backgroundWake, "Launched in the background", ["reason": .string(Self.launchReason(launchOptions))])
         }
         // MetricKit: crash / hang and other diagnostic reports (API-013); launch times are LaunchTiming's.
         MetricKitReporter.shared.start()
@@ -61,7 +61,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         application.shortcutItems = nil
         NSUserActivity.deleteAllSavedUserActivities {}
         CSSearchableIndex.default().deleteAllSearchableItems { error in
-            if let error { AppLog.caught(error, .lifecycle, "spotlight_cleanup") }
+            if let error { AppLog.caught(error, .lifecycle, "spotlight_cleanup", level: .warning) }
         }
     }
 
@@ -97,7 +97,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     ) async -> UIBackgroundFetchResult {
         let payload = PushPayload(userInfo: userInfo)
         if application.applicationState != .active {
-            AppLog.info(.background, "background.wake", "Silent push (\(payload.kindName))", ["reason": "silent_push"])
+            AppLog.info(.backgroundWake, "Silent push (\(payload.kindName))", ["reason": "silent_push"])
         }
         guard payload.kind == .contentUpdated || payload.kind == .notification else { return .noData }
         let refreshed = await appState.handlePush(payload, opened: false)
@@ -126,7 +126,7 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         // A reminder or "tap to follow" while the app is open: just show it.
         if let local = LocalNotificationInfo(userInfo: userInfo) {
             if local.kind == LiveFollowKeys.reminderCategory {
-                AppLog.info(.live, "live.reminder.shown", "Reminder shown", ["item_id": .int(local.itemId ?? 0)])
+                AppLog.info(.liveReminderShown, "Reminder shown", ["item_id": .int(local.itemId ?? 0)])
             }
             completionHandler([.banner, .list, .sound])
             return
@@ -159,7 +159,7 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
     ) {
         let userInfo = response.notification.request.content.userInfo
         if let local = LocalNotificationInfo(userInfo: userInfo) {
-            AppLog.info(.push, "push.opened", "Local notification tapped (\(local.kind))", ["type": .string(local.kind)])
+            AppLog.info(.pushOpened, "Local notification tapped (\(local.kind))", ["type": .string(local.kind)])
             Task { @MainActor in
                 _ = await LiveFollowController.shared.handleNotificationTap(local)
             }

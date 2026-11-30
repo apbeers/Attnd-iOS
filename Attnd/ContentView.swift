@@ -33,7 +33,7 @@ struct AppRootView: View {
             } else if appState.mustUpdate {
                 UpdateRequiredView()
                     .transition(.opacity)
-                    .onAppear { AppLog.debug(.ui, "ui.screen", "Update required", ["name": "update_required"]) }
+                    .onAppear { AppLog.debug(.uiScreen, "Update required", ["name": "update_required"]) }
             } else if isLaunching {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -59,7 +59,7 @@ struct AppRootView: View {
         .animation(.easeInOut, value: appState.showUpdateBanner)
         .onAppear { LaunchTiming.firstFrame() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-            AppLog.warning(.lifecycle, "lifecycle.memory_warning", "Memory warning")
+            AppLog.warning(.lifecycleMemoryWarning, "Memory warning")
         }
         .task {
             await appState.launch()
@@ -157,6 +157,7 @@ struct UpdateRequiredView: View {
                         .frame(maxWidth: 320)
                 }
                 .buttonStyle(.glassProminent)
+                .onTintForeground()
                 .controlSize(.large)
 
                 if !currentVersion.isEmpty {

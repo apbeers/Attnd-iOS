@@ -22,7 +22,7 @@
 # LEAN MODE (early build-out, Nov 2026): on pushes to develop only "Archive & upload" runs. "Test" runs on
 # main (releases) and manual runs, or on every push when the repository variable CI_FULL is 'true'; the two
 # integration suites run only with CI_FULL. Pure logic is checked on Linux before pushing (CLAUDE.md, CI).
-# Full pipeline + how to restore it: attnd-web docs/CI_PIPELINES.md.
+# Full pipeline + how to restore it: attnd-web docs/system/ci-pipelines.md.
 #
 # Signing is manual: the stored Apple Distribution certificate and App Store profiles (IOS_DIST_CERT_*,
 # IOS_PROFILE_*_B64); the App Store Connect API key uploads. See attnd-web SETUP.md.
@@ -62,6 +62,8 @@ jobs:
       COMPILATION_CACHE_DIR: build/CompilationCache
     steps:
       - uses: actions/checkout@v7
+      - name: Docs check
+        run: python3 scripts/docs/check.py
       - name: Select Xcode ${{ vars.XCODE_VERSION || '27.2' }}
         env:
           XCODE_VERSION: ${{ vars.XCODE_VERSION || '27.2' }}
@@ -133,6 +135,9 @@ jobs:
       COMPILATION_CACHE_DIR: build/CompilationCache
     steps:
       - uses: actions/checkout@v7
+      - name: Docs check (warning only)
+        continue-on-error: true
+        run: python3 scripts/docs/check.py
       - name: Select Xcode ${{ vars.XCODE_VERSION || '27.2' }}
         env:
           XCODE_VERSION: ${{ vars.XCODE_VERSION || '27.2' }}

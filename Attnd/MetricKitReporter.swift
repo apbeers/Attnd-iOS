@@ -44,7 +44,7 @@ final class MetricKitReporter: NSObject, MXMetricManagerSubscriber, @unchecked S
             func add(_ kind: String, _ diagnostics: [MXDiagnostic]?) {
                 for diagnostic in diagnostics ?? [] {
                     if let body = Self.reportBody(kind: kind, diagnostic: diagnostic, at: at) { reports.append(body) }
-                    AppLog.notice(.lifecycle, "lifecycle.exit_reason", "MetricKit \(kind) report", [
+                    AppLog.notice(.lifecycleExitReason, "MetricKit \(kind) report", [
                         "reason": .string(kind), "build": .string(diagnostic.metaData.applicationBuildVersion),
                     ])
                 }
@@ -169,9 +169,9 @@ actor ReportUploader {
                 try? FileManager.default.removeItem(at: url)
                 let status: Int
                 if case .rejected(let code) = result { status = code } else { status = 200 }
-                AppLog.info(.logging, "logging.report.sent", "Diagnostic report sent", ["kind": "metrickit", "count": 1, "status": .int(status)])
+                AppLog.info(.loggingReportSent, "Diagnostic report sent", ["kind": "metrickit", "count": 1, "status": .int(status)])
             case .retryAfter, .failed:
-                AppLog.debug(.logging, "logging.upload.failed", "Diagnostic report kept for later", ["error": "deferred", "entries": 1])
+                AppLog.debug(.loggingUploadFailed, "Diagnostic report kept for later", ["error": "deferred", "entries": 1])
                 return
             }
         }

@@ -5,7 +5,8 @@
 // The rules are in LiveFollowLogic.swift; this runs them.
 //
 // Live Activity (ActivityKit):
-//   - Follows the user's plan (spec §6), else hearted items, else the event's own now / next, one activity per
+//   - Follows My schedule, else the event's own now / next (running late for Next from My schedule's
+//     day view, assistant spec §6), one activity per
 //     event day (`EventActivityAttributes.dayStart`; ActivityKit ends an activity after 8 h,
 //     so it is restarted each day).
 //   - Starts by itself while the app is in the foreground, on an event day, from 2 h before
@@ -22,9 +23,10 @@
 //   - pushType `.token`: every token from `pushTokenUpdates` goes to `POST devices/` as
 //     `live_activity_token` (API-011), and `null` when the activity ends, so the server can
 //     put urgent announcements on the Lock Screen.
-// Reminders: "Prairie Lights in 15 min · 8 min walk" before each hearted or planned item, only
-//   with the notification opt-in, category `attnd.reminder`, rescheduled when hearts, the plan
-//   or content change.
+// Reminders: "Prairie Lights in 15 min · 8 min walk" before each hearted or planned item (not a
+//   skipped one), while the event's reminders are on (`AppState.remindersOn`, default: Follow on
+//   Lock Screen) and alerts are allowed, category `attnd.reminder`, rescheduled when hearts, the
+//   plan, the setting or content change.
 // No background app refresh and no venue arrival (both removed Nov 19, 2026: App Clips can't run
 //   background tasks, and the app and the clip are the same): between foreground visits the
 //   activity's timers tick on their own and silent pushes refresh it.
@@ -132,11 +134,10 @@ final class LiveFollowController {
     func nextStart(now: Date = .now) -> Date? {
         guard let appState, let bundle = appState.currentBundle else { return nil }
         let inputs = LiveActivityPlanner.inputs(bundle.liveActivity, bundle: bundle, hearted: appState.personal.heartedScheduleItems,
-                                                planned: [], places: appState.followPlaces(bundle))
+                                                places: appState.followPlaces(bundle))
         let day = LiveActivityPlanner.followDay(
             schedule: inputs.schedule,
             hearted: inputs.hearted,
-            planned: inputs.planned,
             places: inputs.places,
             eventStart: bundle.event.startTime,
             now: now,
@@ -163,7 +164,7 @@ final class LiveFollowController {
             // Outside an event: nothing to follow.
             for activity in activities where Self.isRunning(activity) {
                 await activity.end(nil, dismissalPolicy: .immediate)
-                AppLog.notice(.live, "live.end", "Live Activity ended (no event)", ["reason": "left_event"])
+                AppLog.notice(.liveEnd, "Live Activity ended (no event)", ["reason": "left_event"])
             }
             await rescheduleReminders(nil)
             await setFollowPrompt(nil)
@@ -174,8 +175,6 @@ final class LiveFollowController {
         let timeZone = event.timeZone
         let now = Date.now
         let personal = appState.personal
-        // One list (Nov 22, 2026): the activity follows My schedule; there is no separate plan.
-        let planned: Set<Int> = []
         let enabled = appState.followsOnLockScreen && activitiesEnabled && !event.isArchived
         let foreground = UIApplication.shared.applicationState == .active
         // The planning (follow day, decision, contents) walks the whole schedule: it runs off the
@@ -183,7 +182,6 @@ final class LiveFollowController {
         let inputs = LiveFollowInputs(
             bundle: bundle,
             personal: personal,
-            planned: planned,
             places: appState.followPlaces(bundle),
             plan: appState.planner.plan,
             hasPlan: appState.planner.hasPlan,
@@ -231,11 +229,9 @@ final class LiveFollowController {
                     let dayItems = bundle.schedule.filter { item in
                         item.startTime.map { calendar.isDate($0, inSameDayAs: activity.attributes.dayStart) } ?? false
                     }
-                    let followed = summary.followsPlan == true
-                        ? dayItems.filter { planned.contains($0.id) }
-                        : summary.followsHearts == true
-                            ? dayItems.filter { personal.heartedScheduleItems.contains($0.id) }
-                            : dayItems
+                    let followed = summary.followsHearts == true
+                        ? dayItems.filter { personal.heartedScheduleItems.contains($0.id) }
+                        : dayItems
                     summary.completedCount = followed.filter { ScheduleTiming.hasEnded($0, at: now) }.count
                     await end(activity, final: summary, dismissal: .after(now.addingTimeInterval(LiveActivityPlanner.summaryLinger)), reason: "day_over")
                 } else {
@@ -370,7 +366,7 @@ final class LiveFollowController {
                     style: .standard, alertConfiguration: alert, start: at
                 )
                 rememberScheduledStart(at, of: activity)
-                AppLog.notice(.live, "live.start", "Live Activity scheduled", Self.startFields(state, scheduled: true, items: day.items.count))
+                AppLog.notice(.liveStart, "Live Activity scheduled", Self.startFields(state, scheduled: true, items: day.items.count))
             } else {
                 var withPush = true
                 do {
@@ -381,13 +377,13 @@ final class LiveFollowController {
                     withPush = false
                     activity = try Activity.request(attributes: attributes, content: content, pushType: nil)
                 }
-                AppLog.notice(.live, "live.start", "Live Activity started",
+                AppLog.notice(.liveStart, "Live Activity started",
                               Self.startFields(state, scheduled: false, items: day.items.count).merging(["push": .bool(withPush)]) { _, new in new })
             }
         } catch {
             let reason = Self.startFailureReason(error)
             let ns = error as NSError
-            AppLog.warning(.live, "live.start.failed", "Live Activity didn't start (\(reason))", [
+            AppLog.warning(.liveStartFailed, "Live Activity didn't start (\(reason))", [
                 "reason": .string(reason), "domain": .string(ns.domain), "code": .int(ns.code), "scheduled": .bool(at != nil),
             ])
             PerfMetrics.shared.record(.perfLiveStartFail, detail: reason)
@@ -420,7 +416,7 @@ final class LiveFollowController {
         } else {
             await activity.update(content)
         }
-        AppLog.debug(.live, "live.update", "Live Activity updated", [
+        AppLog.debug(.liveUpdate, "Live Activity updated", [
             "mode": .string(Self.mode(state)), "has_current": .bool(state.current != nil), "has_next": .bool(state.next != nil),
             "pending": .bool(activity.activityState == .pending),
         ])
@@ -435,7 +431,7 @@ final class LiveFollowController {
         lastContent[activity.id] = nil
         let content = state.map { ActivityContent(state: $0, staleDate: nil) }
         await activity.end(content, dismissalPolicy: dismissal)
-        AppLog.notice(.live, "live.end", "Live Activity ended (\(reason))", ["reason": .string(reason), "summary": .bool(state != nil)])
+        AppLog.notice(.liveEnd, "Live Activity ended (\(reason))", ["reason": .string(reason), "summary": .bool(state != nil)])
         forgetScheduledStart(of: activity)
     }
 
@@ -482,7 +478,7 @@ final class LiveFollowController {
             for await state in activity.activityStateUpdates {
                 if state == .ended || state == .dismissed {
                     if state == .dismissed {
-                        AppLog.notice(.live, "live.end", "Live Activity dismissed", ["reason": "user"])
+                        AppLog.notice(.liveEnd, "Live Activity dismissed", ["reason": "user"])
                     }
                     self?.activityDidEnd(id)
                     break
@@ -492,7 +488,7 @@ final class LiveFollowController {
     }
 
     private func register(_ token: Data, for activityId: String) {
-        AppLog.debug(.live, "live.token", "Live Activity push token", ["action": "received"])
+        AppLog.debug(.liveToken, "Live Activity push token", ["action": "received"])
         registeredActivityId = activityId
         appState?.setLiveActivityToken(token.map { String(format: "%02x", $0) }.joined())
     }
@@ -535,7 +531,7 @@ final class LiveFollowController {
         case .skip:          name = "skip"
         case .dismissUrgent: name = "dismiss_urgent"
         }
-        AppLog.info(.live, "live.action", "Live Activity button: \(name)", ["action": .string(name)])
+        AppLog.info(.liveAction, "Live Activity button: \(name)", ["action": .string(name)])
         switch action {
         case .skip(let eventId, let itemId):
             guard appState.currentEvent?.id == eventId else { return }
@@ -572,12 +568,14 @@ final class LiveFollowController {
     private func rescheduleReminders(_ bundle: EventBundle?) async {
         guard let appState else { return }
         var planned: [PlannedReminder] = []
-        if let bundle, appState.notificationsEnabled, !bundle.event.isArchived {
+        // Their own per-event setting (default: Follow on Lock Screen) and the permission (`allowsAlerts`), like Android.
+        if let bundle, appState.remindersOn, !bundle.event.isArchived {
             planned = ReminderPlanner.reminders(
                 eventId: bundle.event.id,
                 schedule: bundle.schedule,
-                // Hearted and planned items (spec §6), like Android.
-                hearted: appState.personal.heartedScheduleItems.union(appState.plannedItemIds),
+                // Hearted and planned items (spec §6), minus the ones skipped on the Lock Screen (live-follow §8).
+                hearted: appState.personal.heartedScheduleItems.union(appState.plannedItemIds)
+                    .subtracting(appState.personal.skippedItems),
                 locations: bundle.locations,
                 user: appState.userLocation.location,
                 now: .now,
@@ -591,7 +589,7 @@ final class LiveFollowController {
         }
         guard planned != lastReminders else { return }
         lastReminders = planned
-        AppLog.debug(.live, "live.reminder.scheduled", "\(planned.count) reminders scheduled", ["count": .int(planned.count)])
+        AppLog.debug(.liveReminderScheduled, "\(planned.count) reminders scheduled", ["count": .int(planned.count)])
         await Self.replaceReminders(planned, eventId: bundle?.event.id)
     }
 
@@ -666,7 +664,7 @@ final class LiveFollowController {
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, prompt.at.timeIntervalSinceNow), repeats: false)
         do {
             try await center.add(UNNotificationRequest(identifier: "attnd.follow.\(prompt.eventId)", content: content, trigger: trigger))
-            AppLog.debug(.live, "live.wake.scheduled", "Tap-to-follow notification set", ["at": .string(ISODate.string(from: prompt.at)), "reason": "follow_prompt"])
+            AppLog.debug(.liveWakeScheduled, "Tap-to-follow notification set", ["at": .string(ISODate.string(from: prompt.at)), "reason": "follow_prompt"])
         } catch {
             AppLog.caught(error, .live, "follow_prompt_add")
         }
@@ -714,8 +712,8 @@ struct LocalNotificationInfo: Hashable, Sendable {
 struct LiveFollowInputs: Sendable {
     var bundle: EventBundle
     var personal: EventPersonalState
-    var planned: Set<Int>
     var places: [FollowPlace]
+    /// My schedule's day view (`PlanStore.plan`): what running late reads.
     var plan: Plan?
     var hasPlan: Bool
     var user: Coordinate?
@@ -738,12 +736,11 @@ struct LiveFollowInputs: Sendable {
         let timeZone = bundle.event.timeZone
         // API-027: what the organizer chose the activity follows by default.
         let inputs = LiveActivityPlanner.inputs(bundle.liveActivity, bundle: bundle, hearted: personal.heartedScheduleItems,
-                                                planned: planned, places: places)
+                                                places: places)
         let day = enabled
             ? LiveActivityPlanner.followDay(
                 schedule: inputs.schedule,
                 hearted: inputs.hearted,
-                planned: inputs.planned,
                 places: inputs.places,
                 eventStart: bundle.event.startTime,
                 now: now,
@@ -762,7 +759,7 @@ struct LiveFollowInputs: Sendable {
 
     /// The content at `date` (no urgent block carried over from an activity).
     nonisolated func state(at date: Date, for day: FollowDay) -> EventActivityAttributes.ContentState {
-        var content = LiveActivityPlanner.content(
+        let content = LiveActivityPlanner.content(
             day: day,
             locations: bundle.locations,
             hearted: personal.heartedScheduleItems,
@@ -778,22 +775,12 @@ struct LiveFollowInputs: Sendable {
             ),
             now: date
         )
-        // API-027: the organizer's buttons and stale text.
-        let settings = bundle.liveActivity ?? .defaults
-        content.buttons = settings.buttons == nil ? nil : settings.activityButtons
-        content.staleText = settings.staleText
-        // Started on join (batch 7): until something is in My schedule, say how to fill it.
-        if !personal.hasHearts, !hasPlan, content.dayComplete != true {
-            content.hint = LiveActivityPlanner.emptyHint
-        }
-        // Running late for the next planned item (assistant spec §6): "Leave now".
-        if day.followsPlan, let plan, !plan.isEmpty,
-           let late = LiveAssist.runningLate(plan, bundle, now: date, user: user, skipped: personal.skippedItems),
-           content.next?.id == late.itemId {
-            content.leaveBy = late.leaveBy
-            content.lateState = late.state == .leaveNow ? "leave_now" : "cant_make_it"
-            content.walkMinutesToNext = late.walkMinutes
-        }
-        return content
+        // Running late for My schedule's next item (assistant spec §6): "Leave now" / "Running late".
+        let late = day.followsHearts
+            ? plan.flatMap { LiveAssist.runningLate($0, bundle, now: date, user: user, skipped: personal.skippedItems) }
+            : nil
+        // API-027 buttons and stale text; the empty hint until something is in My schedule (batch 7).
+        return LiveActivityPlanner.decorate(content, day: day, settings: bundle.liveActivity,
+                                            hasMine: personal.hasHearts || hasPlan, late: late)
     }
 }

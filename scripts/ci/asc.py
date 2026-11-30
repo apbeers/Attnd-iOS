@@ -303,6 +303,7 @@ LISTING_FILES = {
     'description': (4000, True),
     'keywords': (100, True),
     'release_notes': (4000, False),
+    'copyright': (200, False),
     'support_url': (None, True),
     'marketing_url': (None, False),
     'privacy_url': (None, True),
@@ -435,6 +436,12 @@ def metadata(args, app):
             print('Release notes set')
     elif texts['release_notes']:
         print('First version of the app: no release notes')
+
+    # The seller line ("© 2026 Attnd, LLC"): the LLC, never a person (owner, Nov 29, 2026).
+    if texts['copyright']:
+        status, data = call('PATCH', f'/v1/appStoreVersions/{version_id}', body={'data': {
+            'type': 'appStoreVersions', 'id': version_id, 'attributes': {'copyright': texts['copyright']}}})
+        print('Copyright set' if status < 300 else f'::warning::Copyright not set ({status}): {data.get("_error", "")[:300]}')
 
     set_app_info(app, args.locale, texts)
     set_review_details(version_id, texts)

@@ -99,7 +99,18 @@ extension LogRedaction {
     /// The record's `error` object for a caught error.
     static func errorInfo(_ error: Error, where context: String) -> LogErrorInfo {
         let ns = error as NSError
-        return LogErrorInfo(type: String(describing: type(of: error)), code: ns.code, domain: ns.domain, where: context)
+        // Foundation's error structs report their bridged class ("NSError") through `type(of:)` once they are
+        // an `Error` existential, so name them directly.
+        let typeName: String
+        switch error {
+        case is URLError: typeName = "URLError"
+        case is CocoaError: typeName = "CocoaError"
+        case is POSIXError: typeName = "POSIXError"
+        case is DecodingError: typeName = "DecodingError"
+        case is EncodingError: typeName = "EncodingError"
+        default: typeName = String(describing: type(of: error))
+        }
+        return LogErrorInfo(type: typeName, code: ns.code, domain: ns.domain, where: context)
     }
 
     /// `net.request.failed`'s `error` for a URLError: "timeout", "offline", "dns", "tls",

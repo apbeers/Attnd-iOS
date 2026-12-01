@@ -53,17 +53,18 @@ the App Store screenshot's activity (below).
   schedule, `LiveAssist.runningLate` over My schedule's day view (`PlanStore.plan`) with the user's last position;
   when its item is Next, `leave_by`, `late_state` and the walk minutes ("Leave now" / "Running late").
 - **Setting**: `EventPersonalState.followOnLockScreen` (nil = on, `AppState.followsOnLockScreen`). Options: "Follow on
-  Lock Screen" and **Start Now** (a forced start). "Tell Me When I Arrive" (the `CLMonitor` venue circle) is gone; old
+  Lock Screen" and **Start Now** (a forced start, shown only while the followed day is today: `canFollowNow`), with
+  "Starts by itself" and the time while it is scheduled (`nextStart`; a scheduled activity doesn't count as following). "Tell Me When I Arrive" (the `CLMonitor` venue circle) is gone; old
   `notifyOnArrival` / `arrivalPromptDay` values are ignored and `pref.venueMonitorKey` is deleted at launch.
-- **Start**: while the app is in the foreground (scene activation, any change) it starts at once, even for a day ahead
-  (a way back into the App Clip after a force quit). Before `startAt`, from the foreground, it is **scheduled** with
+- **Start**: while the app is in the foreground (scene activation, any change) it starts at once from `startAt` (3 h
+  before the first followed item or the gates), never earlier. Before `startAt`, from the foreground, it is **scheduled** with
   iOS 26's `Activity.request(…, style:, alertConfiguration:, start:)` (the system starts it at that time even in the
   background, with an alert; only ≤ 36 h ahead; the time is remembered in `pref.liveActivity.scheduledStarts`, so a
   changed time replaces the pending one). iOS 26/27 allow no other background start except a `LiveActivityIntent` or
   push-to-start, so when scheduling isn't possible (app in the background, or ActivityKit refused) a local
-  notification at that time says "Prairie Lights in 2 h · tap to follow on your Lock Screen" (`FollowPromptText`;
-  "Gates open in 2 h" when the gates come first; category `attnd.follow`, id `attnd.follow.<event>`); tapping it opens
-  the app at the item and starts the activity (`forcedDay` skips the 2 h lead for today).
+  notification at that time says "Prairie Lights in 3 h · tap to follow on your Lock Screen" (`FollowPromptText`;
+  "Gates open in 3 h" when the gates come first; category `attnd.follow`, id `attnd.follow.<event>`); tapping it opens
+  the app at the item and starts the activity (`forcedDay` skips the 3 h lead for today, never a day ahead).
 - **Updates**: `Activity.update` with `staleDate` and `relevanceScore` (100 with an urgent block, else 50); a new
   urgent block in a local update alerts (lights the screen). No background app refresh (App Clips can't run
   background tasks); between foreground visits the activity's own timers tick and silent pushes refresh it.

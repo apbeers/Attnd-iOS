@@ -81,8 +81,8 @@ final class LiveFollowTests: XCTestCase {
         XCTAssertEqual(today.items.map(\.id), [1, 2, 3, 4, 5])
         XCTAssertEqual(today.dayStart, date("2026-11-14T00:00:00-06:00"))
         XCTAssertEqual(today.gatesOpen, eventStart)
-        // 2 h before the first item (8:00).
-        XCTAssertEqual(today.startAt, date("2026-11-14T06:00:00-06:00"))
+        // 3 h before the first item (8:00).
+        XCTAssertEqual(today.startAt, date("2026-11-14T05:00:00-06:00"))
         // The last item has no end: start + 1 h.
         XCTAssertEqual(today.endAt, date("2026-11-14T21:30:00-06:00"))
     }
@@ -92,7 +92,7 @@ final class LiveFollowTests: XCTestCase {
         XCTAssertTrue(hearted.followsHearts)
         XCTAssertEqual(hearted.items.map(\.id), [2])
         // The gates (9:00) open before the hearted item (13:30).
-        XCTAssertEqual(hearted.startAt, date("2026-11-14T07:00:00-06:00"))
+        XCTAssertEqual(hearted.startAt, date("2026-11-14T06:00:00-06:00"))
 
         // Once the hearted item is over, the rest of today's schedule.
         let later = try XCTUnwrap(day(hearted: [2, 6], at: date("2026-11-14T15:30:00-06:00")))
@@ -106,7 +106,7 @@ final class LiveFollowTests: XCTestCase {
         XCTAssertEqual(tomorrow.dayStart, date("2026-11-15T00:00:00-06:00"))
         XCTAssertEqual(tomorrow.items.map(\.id), [6])
         XCTAssertNil(tomorrow.gatesOpen)
-        XCTAssertEqual(tomorrow.startAt, date("2026-11-15T08:00:00-06:00"))
+        XCTAssertEqual(tomorrow.startAt, date("2026-11-15T07:00:00-06:00"))
         XCTAssertNil(day(at: date("2026-11-15T12:00:00-06:00")))
     }
 
@@ -125,21 +125,31 @@ final class LiveFollowTests: XCTestCase {
     func testDecision() throws {
         XCTAssertEqual(LiveActivityPlanner.decision(for: day(), now: now, timeZone: chicago), .startNow)
 
+        // Nothing starts before startAt, in the foreground too: a day ahead it is scheduled.
         let dayBefore = date("2026-11-13T12:00:00-06:00")
         XCTAssertEqual(LiveActivityPlanner.decision(for: day(at: dayBefore), now: dayBefore, timeZone: chicago),
-                       .schedule(date("2026-11-14T06:00:00-06:00")))
+                       .schedule(date("2026-11-14T05:00:00-06:00")))
+        // "Start Now" a day ahead doesn't start it either.
+        XCTAssertEqual(LiveActivityPlanner.decision(for: day(at: dayBefore), now: dayBefore, timeZone: chicago, forced: true),
+                       .schedule(date("2026-11-14T05:00:00-06:00")))
+        // 3 h 1 min before the first item (8:00): not yet; exactly 3 h before: starts.
+        let justBefore = date("2026-11-14T04:59:00-06:00")
+        XCTAssertEqual(LiveActivityPlanner.decision(for: day(at: justBefore), now: justBefore, timeZone: chicago),
+                       .schedule(date("2026-11-14T05:00:00-06:00")))
+        let threeHoursBefore = date("2026-11-14T05:00:00-06:00")
+        XCTAssertEqual(LiveActivityPlanner.decision(for: day(at: threeHoursBefore), now: threeHoursBefore, timeZone: chicago), .startNow)
         // More than 36 h ahead: nothing yet (a later app open schedules it).
         let twoDaysBefore = date("2026-11-12T12:00:00-06:00")
         XCTAssertEqual(LiveActivityPlanner.decision(for: day(at: twoDaysBefore), now: twoDaysBefore, timeZone: chicago), .nothing)
 
-        // Forced ("Start now", the follow notification) skips the 2 h lead today only.
+        // Forced ("Start now", the follow notification) skips the 3 h lead today only.
         let early = date("2026-11-14T04:00:00-06:00")
         XCTAssertEqual(LiveActivityPlanner.decision(for: day(at: early), now: early, timeZone: chicago),
-                       .schedule(date("2026-11-14T06:00:00-06:00")))
+                       .schedule(date("2026-11-14T05:00:00-06:00")))
         XCTAssertEqual(LiveActivityPlanner.decision(for: day(at: early), now: early, timeZone: chicago, forced: true), .startNow)
         let night = date("2026-11-14T22:00:00-06:00")
         XCTAssertEqual(LiveActivityPlanner.decision(for: day(at: night), now: night, timeZone: chicago, forced: true),
-                       .schedule(date("2026-11-15T08:00:00-06:00")))
+                       .schedule(date("2026-11-15T07:00:00-06:00")))
         XCTAssertEqual(LiveActivityPlanner.decision(for: nil, now: now, timeZone: chicago), .nothing)
     }
 
@@ -329,7 +339,7 @@ final class LiveFollowTests: XCTestCase {
         let sunday = try XCTUnwrap(day(at: night))
         XCTAssertEqual(
             FollowPromptText.body(day: sunday, at: sunday.startAt, timeZone: chicago, locale: us),
-            "Sunday Brunch in 2 h · tap to follow on your Lock Screen"
+            "Sunday Brunch in 3 h · tap to follow on your Lock Screen"
         )
         let early = date("2026-11-14T07:30:00-06:00")
         let morning = try XCTUnwrap(day(at: early, schedule: Array(schedule.dropFirst())))

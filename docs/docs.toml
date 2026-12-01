@@ -8,7 +8,7 @@ doc_chars = 40000
 
 [coverage]
 include = ["**"]
-exclude = ["docs/**", "CLAUDE.md", ".claude/**"]
+exclude = ["docs/**", "CLAUDE.md", "LICENSE.md", "README.md", ".claude/**"]
 
 [paths]
 allow_missing = ["previous.jsonl", "Config/Secrets.xcconfig", "report.txt", "qr.svg"]

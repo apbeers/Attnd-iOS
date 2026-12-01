@@ -380,15 +380,15 @@ struct ScreenComponentView: View {
         }
     }
 
-    /// Until the gates open: "Starts in 2:14:05" and the start in the event's zone.
+    /// Until the gates open: "Starts in 2:14:05" (`CountdownText`: "3d 4h 12m", "45 days" further out) and the
+    /// start in the event's zone.
     @ViewBuilder
     private var countdown: some View {
         if let start = appState.currentEvent?.startTime, start > now {
             VStack(alignment: .leading, spacing: 6) {
                 Text(section.title ?? "Starts In").font(.caption.bold()).foregroundStyle(.secondary)
-                Text(timerInterval: now...start, countsDown: true)
+                CountdownLabel(to: start, now: now)
                     .font(.largeTitle.bold())
-                    .monospacedDigit()
                 Text(EventTimeFormat.dateTime(start, in: appState.timeZone))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)

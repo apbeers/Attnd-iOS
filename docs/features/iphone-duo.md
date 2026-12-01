@@ -98,7 +98,7 @@ Following Apple's "Preparing your app for iPhone Duo" and HIG "Designing for iPh
 - **Tabletop**: `HomeScreen` reads `FoldPosture.of` from the `.division` regions; `TabletopGlanceView`
   (`DuoViews.swift`) is clipped to `foldMinY`, a spacer covers the fold, and the bottom half is the list (or At the
   Event mode, below). The glance carries Options' gear when Home is the Options tab. Next's countdown is
-  `Text(timerInterval:)`.
+  `CountdownLabel` (`CountdownText`, attnd-web `docs/shared/screens.md` §5).
 - **Undo toast**: `HeartButton` (`GlanceViews.swift`) records its window x in `AppState.lastTouchX`; the toast
   (`UndoToast.touchX`) is drawn by `UndoToastOverlay` (`ScreenLayoutViews.swift`) inside `UndoToastPane.span`, the
   fold being the reported `.division` and `windowMidX` the middle of a flat-open portrait inner display; it sits just

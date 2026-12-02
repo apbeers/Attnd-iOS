@@ -2,6 +2,9 @@
 # display), captured on simulators against the dev server (DEMO event), composed into store frames and
 # uploaded to the EDITABLE App Store version. Slow (Mac, ~20-30 min), so it never runs with normal builds.
 # Manual only: Actions → "Store screenshots" → Run workflow (or ask Claude to "update the screenshots").
+# Input story: the "See it work" story captures instead (attnd-web docs/web/see-it-work-story.md): the
+# story states from attnd-web develop's home/story/apps.json on the 6.3" iPhone → artifact "story-ios";
+# NEVER uploads to App Store Connect (the upload job is skipped).
 # Nothing goes live until the version is submitted (merging to main; ios.yml keeps these screenshots).
 #   capture (Mac)    build once, capture every screen, compose; artifact "store-screenshots"
 #   upload  (Linux)  asc.py screenshots (processing is waited for here, not on the Mac)
@@ -14,10 +17,14 @@ on:
         description: Upload to App Store Connect (editable version; off = preview artifact only)
         type: boolean
         default: true
+      story:
+        description: See it work story captures instead (artifact story-ios; never uploads to App Store Connect)
+        type: boolean
+        default: false
 
 # One screenshot update at a time; never cancel one halfway through replacing screenshots.
 concurrency:
-  group: asc-screenshots
+  group: ${{ inputs.story && 'story-ios' || 'asc-screenshots' }}
   cancel-in-progress: false
 
 permissions:
@@ -38,7 +45,31 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/shots"
           "$RUNNER_TEMP/shots/bin/pip" install --quiet --disable-pip-version-check Pillow
+      - name: Story plan (attnd-web develop)
+        if: inputs.story
+        run: |
+          mkdir -p build
+          curl -fsSL --retry 3 -o build/story-apps.json \
+            https://raw.githubusercontent.com/apbeers/Attnd-Web/develop/home/story/apps.json
+          python3 -c 'import json; print(len(json.load(open("build/story-apps.json"))["ios"]), "story captures")'
+      - name: Story captures (6.3" iPhone, dev server, event DEMO)
+        if: inputs.story
+        env:
+          ATTND_API_KEY: ${{ secrets.ATTND_API_KEY }}
+          ATTND_SERVER: ${{ vars.SCREENSHOT_SERVER || 'dev.attnd.app' }}
+          SCREENSHOT_DEVICES: iphone-63
+          STORY_PLAN: build/story-apps.json
+        run: bash scripts/ci/screenshots.sh
+      - name: Keep the story captures
+        if: always() && inputs.story
+        uses: actions/upload-artifact@v7
+        with:
+          name: story-ios
+          path: build/story
+          if-no-files-found: error
+          retention-days: 30
       - name: Capture (simulators, dev server, event DEMO)
+        if: ${{ !inputs.story }}
         env:
           # Static key: only valid on the dev server, which has the always-live DEMO event.
           ATTND_API_KEY: ${{ secrets.ATTND_API_KEY }}
@@ -48,9 +79,10 @@ jobs:
           LIVE_ACTIVITY_SHOT: ${{ vars.LIVE_ACTIVITY_SHOT || 'auto' }}
         run: bash scripts/ci/screenshots.sh
       - name: Compose store frames
+        if: ${{ !inputs.story }}
         run: '"$RUNNER_TEMP/shots/bin/python" scripts/ci/compose_screenshots.py'
       - name: Keep screenshots
-        if: always()
+        if: always() && !inputs.story
         uses: actions/upload-artifact@v7
         with:
           name: store-screenshots
@@ -67,7 +99,7 @@ jobs:
   upload:
     name: Upload screenshots to App Store Connect
     needs: screenshots
-    if: github.event_name == 'push' || inputs.upload
+    if: github.event_name == 'push' || (inputs.upload && !inputs.story)
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     environment: ${{ github.ref == 'refs/heads/main' && 'production' || 'dev' }}

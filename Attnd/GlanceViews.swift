@@ -77,8 +77,8 @@ final class UserLocationTracker {
     }
 
     private func update() {
-        // Screenshot mode never shows the user's position.
-        let wanted = sceneActive && !users.isEmpty && !ScreenshotMode.isActive
+        // Screenshot mode never shows the user's position (except the story's walk).
+        let wanted = sceneActive && !users.isEmpty && ScreenshotMode.allowsPosition
         if wanted, manager == nil { makeManager() }
         guard let manager else { return }
         let runLocation = wanted && isAuthorized

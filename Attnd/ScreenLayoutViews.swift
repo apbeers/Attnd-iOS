@@ -173,6 +173,7 @@ private struct HomeScreen: View {
             LazyVStack(alignment: .leading, spacing: 16) {
                 ForEach(sections, id: \.type) { section in
                     ComponentView(component: ComponentCatalogue.component(section), now: now, open: open)
+                        .storyElement("home.\(section.type)")
                 }
             }
             .scrollTargetLayout()

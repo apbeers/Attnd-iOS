@@ -417,7 +417,7 @@ final class AppState {
         // Screenshot mode: no blue dot and no push (property observers don't run in init,
         // so the stored preferences are left untouched).
         let isScreenshot = ScreenshotMode.isActive
-        showUserLocation = isScreenshot ? false : defaults.object(forKey: Keys.showUserLocation) as? Bool ?? true
+        showUserLocation = isScreenshot ? ScreenshotMode.allowsPosition : defaults.object(forKey: Keys.showUserLocation) as? Bool ?? true
         notificationsEnabled = isScreenshot ? false : defaults.object(forKey: Keys.notificationsEnabled) as? Bool ?? false
         pushToken = defaults.string(forKey: Keys.pushToken)
         dismissedUpdateVersion = defaults.string(forKey: Keys.dismissedUpdateVersion)
@@ -709,6 +709,7 @@ final class AppState {
         }
         Task {
             try? await Task.sleep(for: .seconds(screenshot.settleSeconds))
+            StoryElements.shared.write()
             ScreenshotMode.writeMarker("ready \(screenshot.screen.rawValue) \(Self.keyWindowSize)")
         }
     }
@@ -724,7 +725,10 @@ final class AppState {
         if screen.seedsMySchedule {
             // Never stored: savePersonalState and the Undo history are off in screenshot mode,
             // and nothing here calls them.
-            let seed = ScreenshotMode.seed(schedule: bundle.schedule, locations: bundle.locations, now: .now)
+            // `wrap` ("That's a wrap"): the day's last sets, all ended (the story clock is after them).
+            let seed: (items: [Int], place: Int?) = screen == .wrap
+                ? (items: ScreenshotMode.wrapSeed(schedule: bundle.schedule, now: .now), place: nil)
+                : ScreenshotMode.seed(schedule: bundle.schedule, locations: bundle.locations, now: .now)
             personal.updateSchedule { schedule in
                 for id in seed.items { _ = schedule.add(.scheduleItem(id)) }
                 if let place = seed.place { _ = schedule.add(.location(place)) }
@@ -734,23 +738,31 @@ final class AppState {
             AppLog.debug(.uiAction, "Screenshot My schedule", ["name": "screenshot_seed", "count": .int(seed.items.count)])
         }
         switch screen {
-        case .assistant:
+        case .assistant, .ask:
             // The chat over Home once the tabs are on screen (launch returns first); the router
             // answers (the model is never ready in screenshot mode). ~2.5 s, inside the settle time.
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(1))
                 assistant.openPage()
                 try? await Task.sleep(for: .milliseconds(800))
-                for turn in ScreenshotMode.assistantTurns {
+                for turn in ScreenshotMode.turns(for: screen) {
                     assistant.submit(turn)
                     try? await Task.sleep(for: .milliseconds(300))
                 }
             }
         case .liveActivity:
             guard await LiveFollowController.shared.startForScreenshot() else { return "no live activity" }
-        case .liveActivityPreview:
+        case .liveActivityPreview, .wrap:
             guard let content = await LiveFollowController.shared.screenshotContent() else { return "no live activity content" }
             screenshotActivity = content
+        case .walk:
+            // The story's walk: the Map tab on the place, its card and route (the position comes
+            // from the simulator, set by the capture script).
+            guard let place = ScreenshotMode.current?.screenshotLocation(in: bundle.locations) else { return "no place to walk to" }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1))
+                showOnMap(locationId: place.id)
+            }
         default:
             break
         }
@@ -1056,6 +1068,8 @@ final class AppState {
     }
 
     private func apply(_ bundle: EventBundle) {
+        // "See it work" story clock (screenshot mode only): the bundle rebased in memory, never saved.
+        let bundle = ScreenshotMode.current?.storyBundle(bundle, now: .now) ?? bundle
         let signpost = AppSignpost.begin(.bundleApply)
         defer { AppSignpost.end(signpost, ["items": .int(bundle.schedule.count)]) }
         let isFirstApply = !hasAppliedDefaultTab

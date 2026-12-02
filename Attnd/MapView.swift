@@ -349,6 +349,7 @@ struct MapView: View {
                                 appState.mapNavigation.open(location.id)
                             }
                             .frame(maxWidth: 480)
+                            .storyElement("map.card")
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                         if let travelRange {
@@ -384,6 +385,7 @@ struct MapView: View {
                         appState.mapNavigation.open(location.id)
                     }
                     .frame(maxWidth: 480)
+                    .storyElement("map.card")
                     .padding(.horizontal)
                     .padding(.bottom, 8)
                     .transition(.move(edge: .bottom).combined(with: .opacity))

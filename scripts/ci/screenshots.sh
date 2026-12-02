@@ -39,6 +39,13 @@
 #               unfolding fails, the Duo screenshots are skipped with a warning (DUO_REQUIRED=1: fail).
 #               The folded set is checked the same way (window < 600 pt wide, portrait) and has its own
 #               probe; if it fails only the folded set is skipped.
+# Story mode (STORY_PLAN=<apps.json>, the "See it work" story; attnd-web docs/web/see-it-work-story.md):
+#   instead of the store screenshots, captures each "ios" entry of attnd-web's home/story/apps.json on the
+#   first device (SCREENSHOT_DEVICES, iphone-63 in the workflow): the app's story state at the story clock
+#   (-AttndStoryClock / -AttndStoryOpens, status bar at that time), its element boxes and a short screen
+#   recording -> build/story/ios/<track>/<step>.png, .elements.json, .mov. `live` is the app's drawing of the
+#   Lock Screen (live-activity-preview); `walk` grants location and puts the simulator ~250 m from the place
+#   (STORY_WALK_FROM, default the DEMO's Info Booth); `clip` is skipped (a simulator can't show an App Clip card).
 # Env: ATTND_API_KEY (required: static key for the dev server)
 #      ATTND_SERVER (default dev.attnd.app; the static key only works there)
 #      SCREENSHOT_DEVICES (default "iphone-69 iphone-63 iphone-duo")
@@ -61,6 +68,7 @@ live_activity_shot="${LIVE_ACTIVITY_SHOT:-auto}"
 out=build/screenshots/raw
 extra=build/screenshots/live-activity  # both Live Activity versions, for comparison (not uploaded)
 display=""     # the display to capture (set for the iPhone Duo only)
+extra_args=()  # more launch arguments for the next launch (the story's clock, place)
 duo_dir=""     # iphone-duo (unfolded, portrait) or iphone-duo-wide (unfolded, landscape)
 ready_size=""  # the app's window size from its last ready marker
 rm -rf "$out" "$extra"
@@ -177,7 +185,7 @@ launch_screen() {  # udid screen
   xcrun simctl terminate "$udid" "$bundle_id" 2>/dev/null || true
   xcrun simctl launch "$udid" "$bundle_id" \
     -AttndScreenshotMode YES -AttndScreen "$screen" -AttndEventCode "$event_code" \
-    -AttndSettleSeconds "$settle" > /dev/null
+    -AttndSettleSeconds "$settle" ${extra_args[@]+"${extra_args[@]}"} > /dev/null
   for _ in $(seq 1 120); do
     [ -n "$marker" ] || marker=$(marker_path "$udid")
     if [ -n "$marker" ] && [ -f "$marker" ]; then
@@ -381,6 +389,78 @@ capture_live_activity() {  # udid key file
   fi
   [ -f "$file" ] || { echo "::warning::$key: no Live Activity screenshot"; return 0; }
 }
+
+# --- Story ("See it work") -------------------------------------------------------------------------
+story_time() {  # "13:05" -> "1:05" (the status bar's 12-hour clock)
+  local h=${1%%:*} m=${1##*:}
+  h=$((10#$h % 12)); [ "$h" = 0 ] && h=12
+  echo "$h:$m"
+}
+
+story_capture() {  # udid
+  local udid=$1 dest=build/story/ios n=0 track step screen clock opens location seconds app_screen file pid
+  rm -rf "$dest" && mkdir -p "$dest"
+  python3 - "$STORY_PLAN" > build/story-plan.tsv <<'PY'
+import json, sys
+for e in json.load(open(sys.argv[1])).get('ios', []):
+    print('\t'.join(str(e.get(k) if e.get(k) is not None else '-') for k in ('track', 'step', 'screen', 'clock', 'opens', 'location', 'seconds')))
+PY
+  while IFS=$'\t' read -r track step screen clock opens location seconds <&3; do
+    case "$screen" in
+      clip) echo "::notice::story $track/$step: skipped (the simulator can't show an App Clip card)"; continue ;;
+      live) app_screen=live-activity-preview ;;
+      *)    app_screen=$screen ;;
+    esac
+    mkdir -p "$dest/$track"
+    file="$dest/$track/$step.png"
+    extra_args=()
+    [ "$clock" != - ] && extra_args+=(-AttndStoryClock "$clock")
+    [ "$opens" != - ] && extra_args+=(-AttndStoryOpens "$opens")
+    [ "$location" != - ] && extra_args+=(-AttndLocation "$location")
+    if [ "$screen" = walk ]; then
+      xcrun simctl privacy "$udid" grant location "$bundle_id" 2>/dev/null || echo "::warning::story: couldn't grant location"
+      xcrun simctl location "$udid" set "${STORY_WALK_FROM:-32.74941,-97.33160}" 2>/dev/null \
+        || echo "::warning::story: couldn't set the simulator's location"
+    fi
+    [ "$clock" != - ] && xcrun simctl status_bar "$udid" override --time "$(story_time "$clock")" > /dev/null
+    if ! launch_screen "$udid" "$app_screen"; then
+      echo "::warning::story $track/$step: not captured"; continue
+    fi
+    sleep 1
+    snap "$udid" "$file"
+    local container
+    container=$(xcrun simctl get_app_container "$udid" "$bundle_id" data 2>/dev/null || true)
+    if [ -n "$container" ] && [ -f "$container/Documents/attnd-story-elements.json" ]; then
+      cp "$container/Documents/attnd-story-elements.json" "${file%.png}.elements.json"
+    fi
+    # A short recording of the screen as it is (animations, the map's walk pulse) for the clips.
+    xcrun simctl io "$udid" recordVideo --codec=h264 --force "${file%.png}.mov" < /dev/null > /dev/null 2>&1 &
+    pid=$!
+    sleep "${seconds%.*}"
+    kill -INT "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    n=$((n + 1))
+    echo "  $file  $(png_size "$file")  clock ${clock}"
+  done 3< build/story-plan.tsv
+  xcrun simctl location "$udid" clear 2>/dev/null || true
+  extra_args=()
+  echo "Story captures: $n"
+  [ "$n" -gt 0 ] || { echo "::error::No story captures"; return 1; }
+}
+
+if [ -n "${STORY_PLAN:-}" ]; then
+  key=${devices%% *}
+  udid=$(printf '%s' "$udids" | awk -v k="$key" '$1 == k { print $2 }')
+  [ -n "$udid" ] || { echo "::error::No simulator for the story ($key)"; exit 1; }
+  echo "== story on $key ($udid)"
+  prepare "$udid"
+  status=0
+  story_capture "$udid" || status=$?
+  xcrun simctl terminate "$udid" "$bundle_id" 2>/dev/null || true
+  finish "$udid"
+  find build/story -type f | sort
+  exit "$status"
+fi
 
 # --- Capture ----------------------------------------------------------------------------------------
 for key in $devices; do

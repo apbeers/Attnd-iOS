@@ -218,7 +218,7 @@ struct ScheduleView: View {
                 }
             }
         }
-        if !sections.isEmpty, let note = EventTimeFormat.zoneNote(for: appState.timeZone, at: now) {
+        if !sections.isEmpty, ScreenshotMode.current?.storyClock == nil, let note = EventTimeFormat.zoneNote(for: appState.timeZone, at: now) {
             Section {
             } footer: {
                 Text(note)
@@ -538,7 +538,7 @@ struct ItemDetailHeader: View {
             }
             .padding(.vertical, 4)
         } footer: {
-            if section.shows("time"), let note = EventTimeFormat.zoneNote(for: appState.timeZone, at: now) {
+            if section.shows("time"), ScreenshotMode.current?.storyClock == nil, let note = EventTimeFormat.zoneNote(for: appState.timeZone, at: now) {
                 Text(note)
             }
         }

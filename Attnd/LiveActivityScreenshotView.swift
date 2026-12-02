@@ -10,6 +10,7 @@
 // there, and the simulator's is overridden to 9:41).
 
 import SwiftUI
+import UIKit
 
 struct LiveActivityScreenshotView: View {
     let activity: LiveActivityViewContext
@@ -23,6 +24,7 @@ struct LiveActivityScreenshotView: View {
                     LockScreenActivityView(context: activity)
                         .frame(maxWidth: 420)
                         .background(.regularMaterial, in: .rect(cornerRadius: 24))
+                        .storyElement("live.activity")
                         .padding(.horizontal, 16)
                         .padding(.top, 44)
                     Spacer(minLength: 0)
@@ -68,5 +70,70 @@ struct LiveActivityScreenshotView: View {
             startPoint: .top,
             endPoint: .bottom
         )
+    }
+}
+
+// MARK: - Story element boxes ("See it work")
+
+/// The frames of the views tagged with `storyElement(_:)` in screenshot mode, written next to the ready
+/// marker as `Documents/attnd-story-elements.json`: `[{"id", "x", "y", "w", "h"}]` in percent of the key
+/// window (the capture's coordinates; attnd-web docs/web/see-it-work-story.md). The capture script copies
+/// it beside the screenshot; the story's highlight boxes come from it.
+@MainActor
+final class StoryElements {
+    static let shared = StoryElements()
+    private var frames: [String: CGRect] = [:]
+
+    func set(_ id: String, _ frame: CGRect) {
+        frames[id] = frame
+    }
+
+    /// Writes the visible frames (in the window, not empty), or nothing outside screenshot mode.
+    func write() {
+        guard ScreenshotMode.isActive,
+              let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+                .appendingPathComponent("attnd-story-elements.json") else { return }
+        let window = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first { $0.isKeyWindow }
+        guard let bounds = window?.bounds, bounds.width > 0, bounds.height > 0 else { return }
+        let rows: [[String: Any]] = frames.sorted { $0.key < $1.key }.compactMap { id, frame in
+            let visible = frame.intersection(bounds)
+            guard !visible.isNull, visible.width > 1, visible.height > 1 else { return nil }
+            func percent(_ value: CGFloat, _ total: CGFloat) -> Double { (Double(value / total) * 10_000).rounded() / 100 }
+            return ["id": id, "x": percent(visible.minX, bounds.width), "y": percent(visible.minY, bounds.height),
+                    "w": percent(visible.width, bounds.width), "h": percent(visible.height, bounds.height)]
+        }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: url, options: .atomic)
+        } catch {
+            AppLog.caught(error, .ui, "story_elements_write", level: .notice)
+        }
+    }
+}
+
+extension View {
+    /// "See it work": reports this view's frame for the story's highlight boxes (`StoryElements`);
+    /// nothing outside screenshot mode.
+    func storyElement(_ id: String) -> some View {
+        modifier(StoryElementModifier(id: id))
+    }
+}
+
+private struct StoryElementModifier: ViewModifier {
+    let id: String
+
+    func body(content: Content) -> some View {
+        if ScreenshotMode.isActive {
+            content.onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .global)
+            } action: { frame in
+                StoryElements.shared.set(id, frame)
+            }
+        } else {
+            content
+        }
     }
 }

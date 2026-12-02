@@ -28,7 +28,7 @@ App Store Connect automation for CI (App Store Connect API, no fastlane).
 
     asc.py clip-experience [--dry-run]
         List the App Clip's default and advanced experiences, and create the advanced experience for
-        https://attnd.app/join/ (covers every event code) when there is none; --dry-run only lists.
+        https://attnd.app/join (covers every event code) when there is none; --dry-run only lists.
 
     The editable version is the one in an editable state (e.g. Prepare for Submission). metadata and
     screenshots never rename it; --version is only used to create one when none exists. Nothing goes
@@ -279,11 +279,12 @@ def ensure_clip_card(app, version_id, locale='en-US'):
 # Store version; Apple's table (App Clip docs, "Configuring the launch experience of your App Clip") lists what only
 # an advanced experience covers (App Clip Codes, Maps, every invocation on iOS 16.3 and earlier) and it gives a
 # scanned URL its own registered card instead of relying on the default one. The system picks the registered URL with the most specific matching prefix, so one
-# experience for https://attnd.app/join/ covers every event code (https://attnd.app/join/<CODE>/). The QR codes use
+# experience for https://attnd.app/join covers every event code (https://attnd.app/join/<CODE>/); Apple stores the
+# link normalized, without the trailing slash, and refuses one with it (409 "Link is not normalized"). The QR codes use
 # attnd.app, so no experience for www.attnd.app. Same header image and subtitle as the default card; title = the
 # clip's name. Apple checks the URL against the clip's AASA entry (appclips on attnd.app) and needs up to ~24 h
 # before devices see a new experience.
-CLIP_EXPERIENCE_LINK = 'https://attnd.app/join/'
+CLIP_EXPERIENCE_LINK = 'https://attnd.app/join'
 CLIP_EXPERIENCE_TITLE = 'Attnd'
 CLIP_EXPERIENCE_CATEGORY = 'ENTERTAINMENT'
 

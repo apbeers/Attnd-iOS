@@ -20,6 +20,7 @@ This repo's `docs/` says how **iOS** implements them and where it differs. Each 
 
 ## Working here
 
+- **Keep the main chat free**: do the owner's requests in background sub-agents (builds, tests, CI and deploy waits, releases included); the main session plans, launches, answers and reports, and never sits waiting on a pipeline.
 - `main` = production (default branch), `develop` = dev / TestFlight. While there are no real users, commit and push
   straight to `develop` (no feature branches or PRs); merge `develop` → `main` to release.
 - **API changes start in attnd-web**: don't build against API behaviour that isn't in `API_V2.md`. A feature that

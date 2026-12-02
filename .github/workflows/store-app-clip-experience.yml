@@ -1,0 +1,48 @@
+# The App Clip's ADVANCED experience for the join links (https://attnd.app/join/, prefix covers every event
+# code): lists the clip's default and advanced experiences (and the App Store versions), then creates the
+# advanced experience when none exists for that URL (header image and subtitle from store/en-US/app_clip_*).
+# Idempotent: an existing one is reported and left as is. Manual only: Actions → "App Clip experience" →
+# Run workflow. Named store-*.yml so pushing it never starts the iOS pipeline.
+#   dry_run on → only list
+name: App Clip experience
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only list the App Clip experiences (create nothing)
+        type: boolean
+        default: true
+
+concurrency:
+  group: asc-listing
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  experience:
+    name: ${{ inputs.dry_run && 'List App Clip experiences' || 'Ensure the advanced App Clip experience' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    environment: ${{ github.ref == 'refs/heads/main' && 'production' || 'dev' }}
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            scripts/ci
+            store
+      - name: App Store Connect tooling
+        run: |
+          python3 -m venv "$RUNNER_TEMP/asc"
+          "$RUNNER_TEMP/asc/bin/pip" install --quiet --disable-pip-version-check "pyjwt[crypto]"
+          echo "$RUNNER_TEMP/asc/bin" >> "$GITHUB_PATH"
+      - name: App Clip experiences
+        run: |
+          python scripts/ci/asc.py check
+          python scripts/ci/asc.py clip-experience ${{ inputs.dry_run && '--dry-run' || '' }}

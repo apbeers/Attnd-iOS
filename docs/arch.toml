@@ -1,0 +1,6 @@
+# attnd-ios's architecture rules for scripts/arch/check.py (the same engine as attnd-web's; how it works, the severities
+# and how to add a rule: ../Attnd-Web/docs/system/architecture-checks.md). No rules yet: they come with the next phase,
+# each starting at severity "warn".
+
+[repo]
+name = "attnd-ios"

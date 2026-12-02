@@ -254,21 +254,24 @@ private struct LiveFollowSection: View {
                     if let start = controller.nextStart() {
                         LabeledContent("Starts by itself", value: EventTimeFormat.shortDayTime(start, in: appState.timeZone))
                     }
-                    Button {
-                        controller.followNow()
-                        Task {
-                            try? await Task.sleep(for: .seconds(1))
-                            refreshToken += 1
+                    // Only on the followed day itself: a day ahead it just waits for its start.
+                    if controller.canFollowNow() {
+                        Button {
+                            controller.followNow()
+                            Task {
+                                try? await Task.sleep(for: .seconds(1))
+                                refreshToken += 1
+                            }
+                        } label: {
+                            Label("Start Now", systemImage: "play.circle")
                         }
-                    } label: {
-                        Label("Start Now", systemImage: "play.circle")
                     }
                 }
             }
         } header: {
             Text("Lock Screen")
         } footer: {
-            Text("Shows what's on now and next from your schedule (or the whole event's) on the Lock Screen and in the Dynamic Island, from 2 hours before your first item, plus a reminder before each item in your schedule unless you turned reminders off.")
+            Text("Shows what's on now and next from your schedule (or the whole event's) on the Lock Screen and in the Dynamic Island, from 3 hours before your first item, plus a reminder before each item in your schedule unless you turned reminders off.")
         }
         .onAppear { refreshToken += 1 }
         .onChange(of: scenePhase) { _, phase in

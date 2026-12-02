@@ -483,7 +483,9 @@ final class AppState {
 
     /// The tab bar (TabLayout.swift): the event's own tabs (`display.tabs`, ≤ 5).
     var tabLayout: TabLayout {
-        TabLayout.resolve(display, hasFlyer: currentEvent?.flyerUrl != nil, screenshotMode: ScreenshotMode.isActive)
+        let layout = TabLayout.resolve(display, hasFlyer: currentEvent?.flyerUrl != nil)
+        // Screenshot mode opens the tab of its screen (Home is otherwise always the default).
+        return ScreenshotMode.current.map { layout.opening($0.screen.tab) } ?? layout
     }
 
     var tabs: [EventTab] { tabLayout.tabs }
@@ -491,8 +493,8 @@ final class AppState {
     /// The tab whose root screen has the Options button: Updates, else the first tab.
     var optionsTab: EventTab? { tabLayout.optionsTab }
 
-    /// The tab's title ("Places" for Locations; "Locations" in screenshot mode).
-    func title(of tab: EventTab) -> String { TabLayout.title(tab, screenshotMode: ScreenshotMode.isActive) }
+    /// The tab's title ("Places" for Locations).
+    func title(of tab: EventTab) -> String { TabLayout.title(tab) }
 
     /// `tab` (Map, Places, Schedule, Flyer, Updates) is one of the tabs.
     func shows(_ tab: EventTab) -> Bool { tabLayout.contains(tab) }
@@ -701,10 +703,58 @@ final class AppState {
             ScreenshotMode.writeMarker("failed \(reason)")
             return
         }
+        if let failure = await prepareScreenshot(screenshot.screen) {
+            ScreenshotMode.writeMarker("failed \(failure)")
+            return
+        }
         Task {
             try? await Task.sleep(for: .seconds(screenshot.settleSeconds))
             ScreenshotMode.writeMarker("ready \(screenshot.screen.rawValue) \(Self.keyWindowSize)")
         }
+    }
+
+    /// The `live-activity-preview` screen's content (the same attributes and state as the real
+    /// activity), drawn by `LiveActivityScreenshotView`. nil otherwise.
+    private(set) var screenshotActivity: LiveActivityViewContext?
+
+    /// Screenshot mode, once the event is shown: My schedule's entries (in memory only), then
+    /// Ask Attnd's turns or the Live Activity. Returns why the screen can't be shown, or nil.
+    private func prepareScreenshot(_ screen: ScreenshotMode.Screen) async -> String? {
+        guard let bundle = currentBundle else { return "bundle not loaded" }
+        if screen.seedsMySchedule {
+            // Never stored: savePersonalState and the Undo history are off in screenshot mode,
+            // and nothing here calls them.
+            let seed = ScreenshotMode.seed(schedule: bundle.schedule, locations: bundle.locations, now: .now)
+            personal.updateSchedule { schedule in
+                for id in seed.items { _ = schedule.add(.scheduleItem(id)) }
+                if let place = seed.place { _ = schedule.add(.location(place)) }
+                _ = schedule.fillFingerprints(bundle)
+            }
+            refreshDerivedPlan()
+            AppLog.debug(.uiAction, "Screenshot My schedule", ["name": "screenshot_seed", "count": .int(seed.items.count)])
+        }
+        switch screen {
+        case .assistant:
+            // The chat over Home once the tabs are on screen (launch returns first); the router
+            // answers (the model is never ready in screenshot mode). ~2.5 s, inside the settle time.
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1))
+                assistant.openPage()
+                try? await Task.sleep(for: .milliseconds(800))
+                for turn in ScreenshotMode.assistantTurns {
+                    assistant.submit(turn)
+                    try? await Task.sleep(for: .milliseconds(300))
+                }
+            }
+        case .liveActivity:
+            guard await LiveFollowController.shared.startForScreenshot() else { return "no live activity" }
+        case .liveActivityPreview:
+            guard let content = await LiveFollowController.shared.screenshotContent() else { return "no live activity content" }
+            screenshotActivity = content
+        default:
+            break
+        }
+        return nil
     }
 
     #if DEBUG

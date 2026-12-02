@@ -60,6 +60,12 @@
             "AttndAppClip/compile-sources",
           ],
         }, {
+          "path": "CountdownText.swift",
+          "target-membership": [
+            "Attnd/compile-sources",
+            "AttndAppClip/compile-sources",
+          ],
+        }, {
           "path": "GlanceViews.swift",
           "target-membership": [
             "Attnd/compile-sources",
@@ -144,7 +150,16 @@
             "AttndWidgets/compile-sources",
             "AttndClipWidgets/compile-sources",
           ],
+        }, {
+          "path": "LiveActivityViews.swift",
+          "target-membership": [
+            "Attnd/compile-sources",
+            "AttndAppClip/compile-sources",
+            "AttndWidgets/compile-sources",
+            "AttndClipWidgets/compile-sources",
+          ],
         },
+        { "path": "LiveActivityScreenshotView.swift", "target-membership": [ "Attnd/compile-sources", "AttndAppClip/compile-sources" ] },
         {
           "kind": "group",
           "path": "Components",
@@ -314,6 +329,7 @@
         { "path": "DisplayLogicTests.swift", "target-membership": [ "AttndTests/compile-sources" ] },
         { "path": "EventSearchTests.swift", "target-membership": [ "AttndTests/compile-sources" ] },
         { "path": "GlanceTests.swift", "target-membership": [ "AttndTests/compile-sources" ] },
+        { "path": "CountdownTextTests.swift", "target-membership": [ "AttndTests/compile-sources" ] },
         { "path": "LoggingTests.swift", "target-membership": [ "AttndTests/compile-sources" ] },
         { "path": "LogCatalogueTests.swift", "target-membership": [ "AttndTests/compile-sources" ] },
         { "path": "LiveFollowTests.swift", "target-membership": [ "AttndTests/compile-sources" ] },

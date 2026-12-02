@@ -8,12 +8,12 @@ import XCTest
 
 final class TabLayoutTests: XCTestCase {
 
-    /// The event's own tabs (screenshot mode: no Home) unless `home`.
+    /// The event's own tabs before the Home rule unless `home` (the app always has Home).
     private func layout(_ tabs: [EventTab]?, default tab: EventTab? = nil, flyer: Bool = false, home: Bool = false) -> TabLayout {
         var display = DisplayConfig()
         display.tabs = tabs
         display.defaultTab = tab
-        return TabLayout.resolve(display, hasFlyer: flyer, screenshotMode: !home)
+        return TabLayout.resolve(display, hasFlyer: flyer, withHome: home)
     }
 
     func testServerTabRules_API_V2() {
@@ -52,7 +52,7 @@ final class TabLayoutTests: XCTestCase {
         XCTAssertEqual(layout([.map, .locations, .schedule, .flyer, .notifications], home: true).tabs,
                        [.home, .map, .locations, .schedule, .notifications])
         XCTAssertEqual(layout(nil, home: true).tabs, [.home, .map, .locations, .schedule, .notifications])
-        // Screenshot mode keeps today's tabs.
+        // The base rules (before Home is added) drop a listed Home.
         XCTAssertFalse(layout([.home, .map]).tabs.contains(.home))
     }
 
@@ -81,10 +81,9 @@ final class TabLayoutTests: XCTestCase {
     }
 
     func testTitles() {
-        XCTAssertEqual(TabLayout.title(.locations, screenshotMode: false), "Places")
-        XCTAssertEqual(TabLayout.title(.locations, screenshotMode: true), "Locations")
-        XCTAssertEqual(TabLayout.title(.notifications, screenshotMode: false), "Updates")
-        XCTAssertEqual(TabLayout.title(.map, screenshotMode: false), "Map")
+        XCTAssertEqual(TabLayout.title(.locations), "Places")
+        XCTAssertEqual(TabLayout.title(.notifications), "Updates")
+        XCTAssertEqual(TabLayout.title(.map), "Map")
     }
 
     func testIconsAreDistinct() {

@@ -7,7 +7,7 @@
 //
 //   - FollowDay / LiveActivityPlanner.followDay: which day to follow (today while something
 //     is left, else the next event day), what it follows (My schedule, else the event's own
-//     schedule) and when the activity starts (2 h before the first item or the gates opening).
+//     schedule) and when the activity starts (3 h before the first item or the gates opening).
 //   - LiveActivityPlanner.content: current / next / after, walk minutes, urgent block,
 //     "gates open", end-of-day summary; staleDate.
 //   - LiveActivityPlanner.decorate: the organizer's buttons and stale text, the empty hint and
@@ -29,7 +29,7 @@ struct FollowDay: Hashable, Sendable {
     var items: [ScheduleItem]
     /// The event's own start when it falls on this day ("gates open").
     var gatesOpen: Date?
-    /// When the activity should appear: 2 h before the first item (or the gates opening).
+    /// When the activity should appear: 3 h before the first item (or the gates opening).
     var startAt: Date
     /// When the last item ends.
     var endAt: Date
@@ -49,7 +49,7 @@ struct FollowPlace: Hashable, Sendable {
 
 enum LiveActivityPlanner {
     /// The activity starts this long before the day's first item or the gates opening.
-    static let leadTime: TimeInterval = 2 * 3600
+    static let leadTime: TimeInterval = 3 * 3600
     /// Scheduled starts (ActivityKit `start:`) only this far ahead; a later app open schedules the rest.
     static let maxScheduleAhead: TimeInterval = 36 * 3600
     /// An ended day's summary stays on the Lock Screen this long.
@@ -146,12 +146,13 @@ enum LiveActivityPlanner {
         case nothing
         /// Start the activity now (the app must be in the foreground).
         case startNow
-        /// Start it at this date (ActivityKit scheduled start, or the "tap to follow" notification).
+        /// Start it at this date (ActivityKit scheduled start, or the "tap to follow" notification),
+        /// in the foreground too: nothing starts by itself before `startAt`.
         case schedule(Date)
     }
 
     /// `forced`: the user asked to follow now (Options, the "tap to follow" notification), so
-    /// the 2 h lead doesn't apply on the followed day if that day is today.
+    /// the 3 h lead doesn't apply on the followed day if that day is today (never a day ahead).
     static func decision(for day: FollowDay?, now: Date, timeZone: TimeZone, forced: Bool = false) -> Decision {
         guard let day, now < day.endAt else { return .nothing }
         let isToday = EventTimeFormat.calendar(in: timeZone).isDate(day.dayStart, inSameDayAs: now)
@@ -498,7 +499,7 @@ enum FollowPromptText {
         return "\(first.name) \(relative)"
     }
 
-    /// The "tap to follow" notification: "Prairie Lights in 2 h · tap to follow on your Lock Screen".
+    /// The "tap to follow" notification: "Prairie Lights in 3 h · tap to follow on your Lock Screen".
     static func body(day: FollowDay, at date: Date, timeZone: TimeZone, locale: Locale = .current) -> String {
         "\(headline(day: day, at: date, timeZone: timeZone, locale: locale)) · \(followHint)"
     }

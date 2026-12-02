@@ -26,6 +26,10 @@ App Store Connect automation for CI (App Store Connect API, no fastlane).
         iphone-duo-cover (folded) -> APP_IPHONE_DUO),
         in file-name order, and wait until App Store Connect has processed them.
 
+    asc.py clip-experience [--dry-run]
+        List the App Clip's default and advanced experiences, and create the advanced experience for
+        https://attnd.app/join (covers every event code) when there is none; --dry-run only lists.
+
     The editable version is the one in an editable state (e.g. Prepare for Submission). metadata and
     screenshots never rename it; --version is only used to create one when none exists. Nothing goes
     live until that version is submitted and released.
@@ -271,6 +275,126 @@ def ensure_clip_card(app, version_id, locale='en-US'):
     sys.exit('Timed out waiting for the App Clip header image to process')
 
 
+# The advanced App Clip experience for the join links. The default experience (the card above) is tied to the App
+# Store version; Apple's table (App Clip docs, "Configuring the launch experience of your App Clip") lists what only
+# an advanced experience covers (App Clip Codes, Maps, every invocation on iOS 16.3 and earlier) and it gives a
+# scanned URL its own registered card instead of relying on the default one. The system picks the registered URL with the most specific matching prefix, so one
+# experience for https://attnd.app/join covers every event code (https://attnd.app/join/<CODE>/); Apple stores the
+# link normalized, without the trailing slash, and refuses one with it (409 "Link is not normalized"). The QR codes use
+# attnd.app, so no experience for www.attnd.app. Same header image and subtitle as the default card; title = the
+# clip's name. Apple checks the URL against the clip's AASA entry (appclips on attnd.app) and needs up to ~24 h
+# before devices see a new experience.
+CLIP_EXPERIENCE_LINK = 'https://attnd.app/join'
+CLIP_EXPERIENCE_TITLE = 'Attnd'
+CLIP_EXPERIENCE_CATEGORY = 'ENTERTAINMENT'
+
+
+def advanced_experiences(clip):
+    return must('GET', f'/v1/appClips/{clip}/appClipAdvancedExperiences', {
+        'include': 'localizations', 'limit': 200,
+        'fields[appClipAdvancedExperiences]': 'link,version,status,action,businessCategory,defaultLanguage,'
+                                              'isPoweredBy,localizations,headerImage',
+        'fields[appClipAdvancedExperienceLocalizations]': 'language,title,subtitle'})
+
+
+def print_clip_state(app, clip):
+    live = must('GET', f'/v1/apps/{app}/appStoreVersions',
+                {'filter[platform]': 'IOS', 'limit': 5,
+                 'fields[appStoreVersions]': 'versionString,appVersionState,appStoreState'})['data']
+    for v in live:
+        print(f'App Store version {v["attributes"].get("versionString")}: '
+              f'{v["attributes"].get("appVersionState") or v["attributes"].get("appStoreState")}')
+    defaults = must('GET', f'/v1/appClips/{clip}/appClipDefaultExperiences')['data']
+    print(f'Default App Clip experiences: {len(defaults)}'
+          + ''.join(f'\n  {d["id"]}: action {d["attributes"].get("action")}' for d in defaults))
+    data = advanced_experiences(clip)
+    titles = {i['id']: i['attributes'] for i in data.get('included') or []}
+    print(f'Advanced App Clip experiences: {len(data["data"])}')
+    for e in data['data']:
+        a = e['attributes']
+        locs = [titles.get(l['id'], {}) for l in (e.get('relationships', {}).get('localizations', {}).get('data') or [])]
+        texts = '; '.join(f'{l.get("language")} "{l.get("title")}" / "{l.get("subtitle")}"' for l in locs)
+        print(f'  {e["id"]}: {a.get("link")} status {a.get("status")}, action {a.get("action")}, '
+              f'category {a.get("businessCategory")}, clip build {a.get("version")}, {texts}')
+    return data['data']
+
+
+def upload_experience_image(path):
+    image = path.read_bytes()
+    created = must('POST', '/v1/appClipAdvancedExperienceImages', body={'data': {
+        'type': 'appClipAdvancedExperienceImages',
+        'attributes': {'fileName': path.name, 'fileSize': len(image)}}})['data']
+    image_id = created['id']
+    existing = None
+    for operation in created['attributes'].get('uploadOperations') or []:
+        offset, length = operation['offset'], operation['length']
+        existing = http_upload(operation, image[offset:offset + length])
+        if existing:
+            break
+    if existing:
+        # Apple already holds this exact image (an earlier run uploaded it): use that asset.
+        print(f'Header image already uploaded as {existing}')
+        image_id = existing
+    else:
+        must('PATCH', f'/v1/appClipAdvancedExperienceImages/{image_id}', body={'data': {
+            'type': 'appClipAdvancedExperienceImages', 'id': image_id,
+            'attributes': {'uploaded': True, 'sourceFileChecksum': hashlib.md5(image).hexdigest()}}})
+    deadline = time.time() + 10 * 60
+    while time.time() < deadline:
+        state = (must('GET', f'/v1/appClipAdvancedExperienceImages/{image_id}')['data']['attributes']
+                 .get('assetDeliveryState') or {})
+        print(f'Header image {image_id}: {state.get("state")}')
+        if state.get('state') == 'COMPLETE':
+            return image_id
+        if state.get('state') == 'FAILED':
+            sys.exit(f'Advanced experience header image failed: {json.dumps(state.get("errors") or [])[:400]}')
+        time.sleep(10)
+    sys.exit('Timed out waiting for the advanced experience header image to process')
+
+
+def clip_experience(args, app):
+    clips = must('GET', f'/v1/apps/{app}/appClips')['data']
+    if not clips:
+        sys.exit('The app has no App Clip in App Store Connect yet (it appears after a build with the clip is uploaded)')
+    clip = clips[0]['id']
+    print(f'App Clip {clips[0]["attributes"].get("bundleId")} ({clip})')
+    existing = print_clip_state(app, clip)
+    match = [e for e in existing if e['attributes'].get('link', '').rstrip('/') == CLIP_EXPERIENCE_LINK.rstrip('/')]
+    if match:
+        status = match[0]['attributes'].get('status')
+        print(f'An advanced experience for {CLIP_EXPERIENCE_LINK} exists ({match[0]["id"]}, status {status}); left as is.')
+        if status == 'DEACTIVATED':
+            print('::warning::It is DEACTIVATED, and the API cannot reactivate one: reactivate it in App Store '
+                  'Connect (App Clip → Advanced experiences).')
+        return
+    if args.dry_run:
+        print(f'Dry run: would create an advanced experience for {CLIP_EXPERIENCE_LINK}.')
+        return
+    header = CLIP_CARD_DIR / 'app_clip_header.png'
+    width, height, colour = png_info(header)
+    if (width, height) != (1800, 1200) or colour != 2:
+        sys.exit(f'{header} must be an 1800 x 1200 RGB PNG without transparency (is {width} x {height}, type {colour})')
+    subtitle = (CLIP_CARD_DIR / 'app_clip_subtitle.txt').read_text().strip()
+    if len(subtitle) > 56:
+        sys.exit(f'app_clip_subtitle.txt is longer than 56 characters ({len(subtitle)})')
+    image_id = upload_experience_image(header)
+    local_id = '${en-localization}'
+    created = must('POST', '/v1/appClipAdvancedExperiences', body={
+        'data': {
+            'type': 'appClipAdvancedExperiences',
+            'attributes': {'link': CLIP_EXPERIENCE_LINK, 'action': CLIP_ACTION, 'isPoweredBy': False,
+                           'businessCategory': CLIP_EXPERIENCE_CATEGORY, 'defaultLanguage': 'EN'},
+            'relationships': {
+                'appClip': {'data': {'type': 'appClips', 'id': clip}},
+                'headerImage': {'data': {'type': 'appClipAdvancedExperienceImages', 'id': image_id}},
+                'localizations': {'data': [{'type': 'appClipAdvancedExperienceLocalizations', 'id': local_id}]}}},
+        'included': [{'type': 'appClipAdvancedExperienceLocalizations', 'id': local_id,
+                      'attributes': {'language': 'EN', 'title': CLIP_EXPERIENCE_TITLE, 'subtitle': subtitle}}]})['data']
+    print(f'Created advanced experience {created["id"]} for {created["attributes"].get("link")}: '
+          f'status {created["attributes"].get("status")}')
+    print_clip_state(app, clip)
+
+
 def submit_version(app, version_id, label):
     ensure_clip_card(app, version_id)
     # Find or create a review submission, add the version, submit.
@@ -511,8 +635,17 @@ def http_upload(operation, chunk):
                 resp.read()
                 return
         except (urllib.error.URLError, TimeoutError) as err:
+            body = err.read().decode(errors='replace')[:400] if isinstance(err, urllib.error.HTTPError) else ''
+            if isinstance(err, urllib.error.HTTPError) and err.code == 409 and 'already exists with id - ' in body:
+                # App Clip images are deduplicated by content: "Image already exists with id - <id>".
+                return body.split('already exists with id - ', 1)[1].split()[0].strip('"')
+            if isinstance(err, urllib.error.HTTPError) and err.code == 409 and attempt > 1:
+                # An earlier attempt reached the server after all: the part is already stored.
+                print(f'Upload part already stored (409 on retry): {body}')
+                return
+            print(f'Upload part attempt {attempt} failed: {err} {body}')
             if attempt == 3:
-                sys.exit(f'Uploading a screenshot part failed: {err}')
+                sys.exit(f'Uploading a file part failed: {err} {body}')
             time.sleep(5 * attempt)
 
 
@@ -629,7 +762,7 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == 'check':
         return check()
     parser = argparse.ArgumentParser()
-    parser.add_argument('command', choices=['testflight', 'release', 'submit', 'metadata', 'screenshots'])
+    parser.add_argument('command', choices=['testflight', 'release', 'submit', 'metadata', 'screenshots', 'clip-experience'])
     parser.add_argument('--submit', action='store_true',
                         help='release: also submit for App Review (default: prepare the version only)')
     parser.add_argument('--version', default='',
@@ -640,7 +773,7 @@ def main():
     parser.add_argument('--whats-new', default='')
     parser.add_argument('--store', default='store', help='metadata: folder with <locale>/*.txt')
     parser.add_argument('--locale', default='en-US')
-    parser.add_argument('--dry-run', action='store_true', help='metadata: validate only')
+    parser.add_argument('--dry-run', action='store_true', help='metadata: validate only; clip-experience: list only')
     parser.add_argument('--dir', default='build/screenshots/composed', help='screenshots: composed PNGs')
     args = parser.parse_args()
     if args.command in ('testflight', 'release') and not (args.version and args.build):
@@ -653,7 +786,8 @@ def main():
     if args.command == 'screenshots':
         args.plan = screenshot_plan(args.dir)  # validate sizes before touching anything
     app = app_id(os.environ.get('ASC_BUNDLE_ID', 'com.arcu.Attnd'))
-    {'testflight': testflight, 'release': release, 'submit': submit, 'metadata': metadata, 'screenshots': screenshots}[args.command](args, app)
+    {'testflight': testflight, 'release': release, 'submit': submit, 'metadata': metadata, 'screenshots': screenshots,
+     'clip-experience': clip_experience}[args.command](args, app)
 
 
 if __name__ == '__main__':

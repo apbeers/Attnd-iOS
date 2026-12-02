@@ -10,6 +10,8 @@ owns:
   - "Attnd/ScreenLayout.swift"
   - "Attnd/ScreenLayoutViews.swift"
   - "Attnd/TabLayout.swift"
+  - "Attnd/CountdownText.swift"
+  - "AttndTests/CountdownTextTests.swift"
 shared:
   - system/overview.md
   - shared/screens.md
@@ -64,6 +66,12 @@ roles, status pills, swipe to dismiss, the in-app banner) are in
   own pieces. `HomeTab` / `HomeScreen`: nothing but the `home` sections, taps push the detail on Home's own stack;
   Home's urgent card is `SwipeAwayUrgentCard` (a horizontal drag past 100 pt; it uses the banner's per-event dismissed
   urgent ids); the header line is `HomeHeaderText`; Up next is `MyScheduleUpNext`.
+  Home's `countdown` ("Starts In"), the item `countdown` (`Countdown(item:)`, detail and chat) and the tabletop
+  glance's Next draw `CountdownLabel` (`CountdownText.swift`, shared screens §5: "2:14:05" under a day, "3d 4h 12m"
+  to 7 days, "45 days" after; units spelled out for VoiceOver): a `TimelineView` on `CountdownSchedule`, so it
+  redraws only when the text changes; static in screenshot mode (the item card shows its relative text there). The
+  Live Activity keeps `Text(timerInterval:)` (a widget can't redraw custom text each second). Tests
+  `CountdownTextTests` (Linux harness too).
 - **Catalogue 2**: the Schedule tab (`ScheduleView.swift`) shows `MyScheduleSection` and the featured section only
   when not searching, not filtered to a place and not in the map's linked pane; Places (`LocationsView.swift`) the
   featured places only when not searching. The Updates tab draws `UpdatesLayout.groups`; onboarding

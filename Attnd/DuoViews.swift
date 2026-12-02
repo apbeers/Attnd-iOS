@@ -311,8 +311,8 @@ struct TabletopGlanceView: View {
                                 .lineLimit(1)
                         }
                         if isNext, let start = item.startTime, start > now {
-                            // Ticks by itself (no updates needed).
-                            Text(timerInterval: now...start, countsDown: true)
+                            // Ticks by itself (`CountdownText`: "12:05", "1:05:09", "3d 4h 12m").
+                            CountdownLabel(to: start, now: now)
                                 .font(.system(size: large ? 48 : 34, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(.tint)
                                 .minimumScaleFactor(0.5)

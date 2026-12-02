@@ -57,7 +57,10 @@ history: [`../Attnd-Web/docs/shared/my-schedule.md`](../../../Attnd-Web/docs/sha
 ## Who gets it
 
 `AppState.hasAssistant`: only with Apple Intelligence's on-device model. Without it (and in screenshot mode) the
-floating search button and search sheet. The App Clip is the same app and gets the same assistant.
+floating search button and search sheet. The App Clip is the same app and gets the same assistant. The one exception is
+the `assistant` App Store screenshot ([`docs/store.md`](../store.md)): screenshot mode opens the chat itself and sends
+`ScreenshotMode.assistantTurns`, which the router answers (the model is never ready in screenshot mode); no keyboard
+(`focusInput` does nothing there) and nothing is stored.
 
 ## The model path: Foundation Models with native tool calling
 

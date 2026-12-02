@@ -623,7 +623,7 @@ private struct MapButtonStack: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.tint)
+        .floatingGlyphStyle()
         .glassEffect(.regular.interactive(), in: .circle)
         .debugFloatingFrame("map_\(systemImage)")
     }

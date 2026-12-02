@@ -14,7 +14,8 @@
 //     plain-rule reading; `Planner.propose` plans with My schedule's items as the must-includes and
 //     returns the plan to preview; Apply (`applyPlan`) turns it into My schedule edits.
 //
-// Nothing here runs in screenshot mode (the planner is never offered there and nothing loads).
+// Nothing here runs in screenshot mode (the planner is never offered there and nothing loads or is
+// stored), except the derived day view of the screenshots' in-memory My schedule.
 
 import Foundation
 import Observation
@@ -151,8 +152,10 @@ extension AppState {
 
     /// Recomputes the day view of My schedule (`planner.plan`): after every change to My
     /// schedule, its check-offs or preferences, a new bundle and loading the event.
+    /// Also in screenshot mode (derived, never stored): the screens that put entries in My
+    /// schedule show its day view.
     func refreshDerivedPlan() {
-        guard let bundle = currentBundle, currentEvent != nil, !ScreenshotMode.isActive else {
+        guard let bundle = currentBundle, currentEvent != nil else {
             planner.setDerived(nil)
             return
         }

@@ -94,7 +94,7 @@ struct FloatingPlanButton: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.tint)
+        .floatingGlyphStyle()
         .glassEffect(.regular.interactive(), in: .capsule)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Ask Attnd")

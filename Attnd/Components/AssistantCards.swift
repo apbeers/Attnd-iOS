@@ -629,7 +629,8 @@ struct NowNextStrip: View {
 // MARK: - Countdown
 
 /// Counts down to an item's start (`countdown` block); "Happening now · ends in …" while it
-/// runs, "Ended" after. The digits tick by themselves; screenshot mode shows the relative text.
+/// runs, "Ended" after. The digits are `CountdownLabel` (`CountdownText`: "2:14:05", "3d 4h 12m", "45 days");
+/// screenshot mode shows the relative text.
 struct Countdown: View {
     let item: ScheduleItem
 
@@ -677,13 +678,61 @@ struct Countdown: View {
 
     @ViewBuilder
     private func ticking(to date: Date, fallback: String) -> some View {
-        if ScreenshotMode.isActive || date.timeIntervalSinceNow > 24 * 3600 {
+        if ScreenshotMode.isActive {
             Text(fallback).font(.title.bold()).foregroundStyle(.tint)
         } else {
-            Text(timerInterval: Date.now...max(date, Date.now), countsDown: true)
+            CountdownLabel(to: date)
                 .font(.largeTitle.bold())
-                .monospacedDigit()
                 .foregroundStyle(.tint)
+        }
+    }
+}
+
+/// A countdown to `target` in `CountdownText`'s form ("2:14:05", "3d 4h 12m", "45 days"; spoken with the
+/// units spelled out). It redraws only when the text changes (`CountdownSchedule`: each second under a day,
+/// each minute up to 7 days, each day after); in screenshot mode it is static text at `now`. Nothing once
+/// `target` is reached.
+struct CountdownLabel: View {
+    let target: Date
+    var now: Date = .now
+
+    init(to target: Date, now: Date = .now) {
+        self.target = target
+        self.now = now
+    }
+
+    var body: some View {
+        if ScreenshotMode.isActive {
+            label(at: now)
+        } else {
+            TimelineView(CountdownSchedule(target: target)) { context in
+                label(at: context.date)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func label(at date: Date) -> some View {
+        let seconds = CountdownText.seconds(from: date, to: target)
+        if let text = CountdownText.format(seconds: seconds) {
+            Text(text)
+                .monospacedDigit()
+                .accessibilityLabel(CountdownText.accessibilityLabel(seconds: seconds) ?? text)
+        }
+    }
+}
+
+/// The moments a countdown's text changes (`CountdownText.nextTick`), so `TimelineView` redraws only then.
+struct CountdownSchedule: TimelineSchedule {
+    let target: Date
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> AnyIterator<Date> {
+        var next: Date? = startDate
+        let target = self.target
+        return AnyIterator {
+            guard let current = next else { return nil }
+            next = CountdownText.nextTick(from: current, to: target)
+            return current
         }
     }
 }

@@ -9,13 +9,14 @@
 //     day view, assistant spec §6), one activity per
 //     event day (`EventActivityAttributes.dayStart`; ActivityKit ends an activity after 8 h,
 //     so it is restarted each day).
-//   - Starts by itself while the app is in the foreground, on an event day, from 2 h before
-//     the first followed item (or the gates opening). Before that, while in the foreground,
+//   - Starts by itself while the app is in the foreground, on an event day, from 3 h before
+//     the first followed item (or the gates opening), never earlier. Before that, while in the foreground,
 //     it is scheduled with ActivityKit's scheduled start (iOS 26 `request(…start:)`: the
 //     system starts it at that time even when the app is in the background, with an alert).
 //     When that isn't possible (the app is in the background, or scheduling failed) a local
-//     notification at that time says "Prairie Lights in 2 h · tap to follow on your Lock
-//     Screen"; tapping it opens the app, which starts the activity. iOS doesn't let apps
+//     notification at that time says "Prairie Lights in 3 h · tap to follow on your Lock
+//     Screen"; tapping it opens the app, which starts the activity. "Start Now" in Options (shown
+//     only while the followed day is today) starts it at once, before that time too. iOS doesn't let apps
 //     start one from the background otherwise (only from a LiveActivityIntent or a push).
 //   - Updated (never started) from the background too: a refreshed bundle (silent
 //     `content_updated` push), hearts, location changes and the
@@ -31,7 +32,8 @@
 //   background tasks, and the app and the clip are the same): between foreground visits the
 //   activity's timers tick on their own and silent pushes refresh it.
 //
-// Nothing here runs in screenshot mode.
+// Nothing here runs in screenshot mode, except `screenshotContent` / `startForScreenshot` for the
+// Live Activity store screenshot (started locally, no push token, no reminders).
 
 import ActivityKit
 import CoreLocation
@@ -71,7 +73,7 @@ final class LiveFollowController {
     private var lastContent: [String: EventActivityAttributes.ContentState] = [:]
     /// The activity whose push token the server has (cleared with null when it ends).
     private var registeredActivityId: String?
-    /// The user asked to follow now (Options, the "tap to follow" notification): skips the 2 h lead.
+    /// The user asked to follow now (Options, the "tap to follow" notification): skips the 3 h lead.
     private var forcedDay: (eventId: Int, dayStart: Date)?
     private var pendingUpdate: Task<Void, Never>?
     private var lastReminders: [PlannedReminder]?
@@ -111,7 +113,7 @@ final class LiveFollowController {
         }
     }
 
-    /// "Start now" in Options: follow today even before the 2 h lead.
+    /// "Start now" in Options: follow today even before the 3 h lead.
     func followNow() {
         guard let appState, let event = appState.currentEvent else { return }
         let calendar = EventTimeFormat.calendar(in: event.timeZone)
@@ -119,10 +121,12 @@ final class LiveFollowController {
         setNeedsUpdate()
     }
 
-    /// Whether a Live Activity for the joined event is on the Lock Screen (or scheduled).
+    /// Whether a Live Activity for the joined event is on the Lock Screen (a scheduled one isn't yet).
     var isFollowing: Bool {
         guard let eventId = appState?.currentEvent?.id else { return false }
-        return Activity<EventActivityAttributes>.activities.contains { $0.attributes.eventId == eventId && Self.isRunning($0) }
+        return Activity<EventActivityAttributes>.activities.contains {
+            $0.attributes.eventId == eventId && $0.activityState != .pending && Self.isRunning($0)
+        }
     }
 
     /// Live Activities are allowed for the app (Settings → Attnd → Live Activities).
@@ -130,8 +134,22 @@ final class LiveFollowController {
     var activitiesEnabled: Bool { Self.authorization.areActivitiesEnabled }
     private static let authorization = ActivityAuthorizationInfo()
 
-    /// When following starts by itself today (2 h before the first followed item), for Options.
+    /// When following starts by itself (3 h before the first followed item), for Options.
     func nextStart(now: Date = .now) -> Date? {
+        guard let found = followDay(now: now) else { return nil }
+        if case .schedule(let at) = LiveActivityPlanner.decision(for: found.day, now: now, timeZone: found.timeZone) {
+            return at
+        }
+        return nil
+    }
+
+    /// Whether Options' "Start Now" can start it: only while the followed day is today.
+    func canFollowNow(now: Date = .now) -> Bool {
+        guard let found = followDay(now: now) else { return false }
+        return LiveActivityPlanner.decision(for: found.day, now: now, timeZone: found.timeZone, forced: true) == .startNow
+    }
+
+    private func followDay(now: Date) -> (day: FollowDay, timeZone: TimeZone)? {
         guard let appState, let bundle = appState.currentBundle else { return nil }
         let inputs = LiveActivityPlanner.inputs(bundle.liveActivity, bundle: bundle, hearted: appState.personal.heartedScheduleItems,
                                                 places: appState.followPlaces(bundle))
@@ -143,10 +161,64 @@ final class LiveFollowController {
             now: now,
             timeZone: bundle.event.timeZone
         )
-        if case .schedule(let at) = LiveActivityPlanner.decision(for: day, now: now, timeZone: bundle.event.timeZone) {
-            return at
+        return day.map { (day: $0, timeZone: bundle.event.timeZone) }
+    }
+
+    // MARK: - Screenshot mode
+
+    /// The App Store screenshots' Live Activity (`ScreenshotMode` `live-activity` /
+    /// `live-activity-preview`): today's content as the planner computes it from the joined
+    /// event and the screenshot's in-memory My schedule, followed "now" (no 3 h lead), without an
+    /// urgent block or the event's theme (screenshots use the brand colours). nil when there is
+    /// nothing to follow.
+    func screenshotContent(now: Date = .now) async -> LiveActivityViewContext? {
+        guard ScreenshotMode.isActive, let appState, let bundle = appState.currentBundle else { return nil }
+        let event = bundle.event
+        let inputs = LiveFollowInputs(
+            bundle: bundle,
+            personal: appState.personal,
+            places: appState.followPlaces(bundle),
+            plan: appState.planner.plan,
+            hasPlan: appState.planner.hasPlan,
+            user: nil,
+            forcedDayStart: EventTimeFormat.calendar(in: event.timeZone).startOfDay(for: now),
+            enabled: true,
+            now: now
+        )
+        let computed = await inputs.compute()
+        guard let day = computed.day else { return nil }
+        var state = computed.stateNow ?? inputs.state(at: now, for: day)
+        state.urgent = nil
+        let attributes = EventActivityAttributes(
+            eventId: event.id,
+            eventName: event.name,
+            accentHex: nil,
+            timeZoneIdentifier: event.timeZone.identifier,
+            dayStart: day.dayStart,
+            theme: nil
+        )
+        return LiveActivityViewContext(attributes: attributes, state: state, isStale: false)
+    }
+
+    /// Starts the screenshot's Live Activity for real (local only: no push token, never sent to
+    /// the server), after ending any left from an earlier launch. True when ActivityKit took it.
+    func startForScreenshot() async -> Bool {
+        for activity in Activity<EventActivityAttributes>.activities {
+            await activity.end(nil, dismissalPolicy: .immediate)
         }
-        return nil
+        guard let content = await screenshotContent() else { return false }
+        do {
+            _ = try Activity.request(
+                attributes: content.attributes,
+                content: ActivityContent(state: content.state, staleDate: nil, relevanceScore: 100),
+                pushType: nil
+            )
+            AppLog.notice(.liveStart, "Live Activity started (screenshot)", Self.startFields(content.state, scheduled: false, items: 0))
+            return true
+        } catch {
+            AppLog.caught(error, .live, "live_start_screenshot", level: .warning)
+            return false
+        }
     }
 
     // MARK: - Update
@@ -279,13 +351,8 @@ final class LiveFollowController {
                     start(day: day, bundle: bundle, state: state(at: now, existing: nil, for: day), at: nil)
                     await setFollowPrompt(nil)
                 }
-            case .schedule(_) where foreground:
-                // Batch 7 (owner): the activity starts as soon as someone joins (a way back into
-                // the App Clip after a force quit), showing the day ahead until it begins.
-                if let pending { await end(pending, final: nil) }
-                start(day: day, bundle: bundle, state: state(at: now, existing: nil, for: day), at: nil)
-                await setFollowPrompt(nil)
             case .schedule(let at):
+                // Not before `startAt`, in the foreground too (Dec 1, 2026, owner): scheduled.
                 if let pending {
                     await send(state(at: at, existing: pending.content.state.urgent, for: day), to: pending, now: now)
                     await setFollowPrompt(nil)
@@ -302,10 +369,7 @@ final class LiveFollowController {
                     ))
                 }
             case .nothing:
-                // More than 36 h ahead: started now too while the app is open (batch 7).
-                if foreground, now < day.endAt {
-                    start(day: day, bundle: bundle, state: state(at: now, existing: nil, for: day), at: nil)
-                }
+                // More than 36 h ahead: a later app open schedules it.
                 await setFollowPrompt(nil)
             }
         } else {
@@ -717,7 +781,7 @@ struct LiveFollowInputs: Sendable {
     var plan: Plan?
     var hasPlan: Bool
     var user: Coordinate?
-    /// "Start Now" / a "tap to follow" tap for this event: that day skips the 2 h lead.
+    /// "Start Now" / a "tap to follow" tap for this event: that day skips the 3 h lead.
     var forcedDayStart: Date?
     var enabled: Bool
     var now: Date

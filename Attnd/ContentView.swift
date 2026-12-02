@@ -30,6 +30,9 @@ struct AppRootView: View {
         Group {
             if ScreenshotMode.current?.screen == .orientationProbe {
                 ScreenshotOrientationProbe()
+            } else if let activity = appState.screenshotActivity {
+                // Screenshot mode's `live-activity-preview` (LiveActivityScreenshotView.swift).
+                LiveActivityScreenshotView(activity: activity)
             } else if appState.mustUpdate {
                 UpdateRequiredView()
                     .transition(.opacity)
@@ -75,6 +78,8 @@ struct AppRootView: View {
             }
             // Usage counts (API-005) go out before the app may be suspended.
             if phase == .background {
+                // Screenshot mode's Live Activity screens: tells the capture script the lock took.
+                ScreenshotMode.noteBackground()
                 appState.flushUsage()
                 appState.flushPersonalState()
                 AppLog.flush()
@@ -541,6 +546,24 @@ private struct FloatingSearchButtonModifier: ViewModifier {
     }
 }
 
+/// The symbol colour on floating glass buttons (map controls, search, Ask Attnd): white in dark mode like the
+/// system's map controls (the accent on dark translucent glass read as orange-on-grey), the accent in light mode.
+struct FloatingGlyphStyle: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        if colorScheme == .dark {
+            content.foregroundStyle(.white)
+        } else {
+            content.foregroundStyle(.tint)
+        }
+    }
+}
+
+extension View {
+    func floatingGlyphStyle() -> some View { modifier(FloatingGlyphStyle()) }
+}
+
 /// A Liquid Glass circle with a magnifying glass ("Search" for VoiceOver).
 struct FloatingSearchButton: View {
     let action: () -> Void
@@ -554,7 +577,7 @@ struct FloatingSearchButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.tint)
+        .floatingGlyphStyle()
         // Interactive glass like the map's own buttons (it reacts to touch).
         .glassEffect(.regular.interactive(), in: .circle)
         .accessibilityLabel("Search")

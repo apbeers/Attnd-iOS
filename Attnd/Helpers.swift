@@ -532,7 +532,8 @@ struct SupportInfo: Hashable, Sendable {
 
 /// App Store screenshot mode, driven by launch arguments from `scripts/ci/screenshots.sh`:
 ///
-///     -AttndScreenshotMode YES -AttndScreen <map|map-pane|locations|location|schedule|updates|orientation-probe>
+///     -AttndScreenshotMode YES -AttndScreen <home|map|map-pane|locations|location|schedule|updates|assistant|
+///                                            live-activity|live-activity-preview|orientation-probe>
 ///     [-AttndEventCode DEMO] [-AttndLocation "Main Stage"] [-AttndScheduleStyle now_next]
 ///     [-AttndPane now_next] [-AttndSettleSeconds 4]
 ///
@@ -543,13 +544,23 @@ struct SupportInfo: Hashable, Sendable {
 /// In this mode the app joins `eventCode` through the normal lookup → join → bundle path at
 /// launch (skipping the launch screen and any saved event), opens the requested screen, and
 /// skips the update check, device registration, usage counts, the demo badge, the blue dot
-/// and push registration. The map shows every pin (fit all, no clustering). When the content
-/// has loaded and settled it writes `Documents/attnd-screenshot-ready` ("ready <screen> <W>x<H>",
-/// the key window's size in points, or "failed <reason>"), which the script waits for before
-/// capturing (and uses to check that the iPhone Duo really shows its unfolded inner display).
+/// and push registration. The map shows every pin (fit all, no clustering). The tabs are the
+/// app's own (Home first), opened on the screen's tab. `home`, `assistant` and the Live Activity
+/// screens first put a few entries in My schedule, in memory only (`seed`): the set on now and
+/// the next ones. `assistant` opens Ask Attnd with fixed turns answered by the rule-based router
+/// (never the on-device model); `live-activity` starts the real Live Activity (the capture
+/// script then locks the simulator); `live-activity-preview` draws the activity's Lock Screen
+/// view inside the app on a Lock Screen–style background (the fallback when locking fails).
+/// Nothing is stored. When the content has loaded and settled it writes
+/// `Documents/attnd-screenshot-ready` ("ready <screen> <W>x<H>", the key window's size in
+/// points, or "failed <reason>"), which the script waits for before capturing (and uses to check
+/// that the iPhone Duo really shows its unfolded inner display); `Documents/attnd-screenshot-background`
+/// once the scene went to the background (the simulator was locked).
 struct ScreenshotMode: Sendable, Equatable {
 
     enum Screen: String, Sendable, CaseIterable {
+        /// The Home tab (the built-in Home layout) with My schedule filled in.
+        case home
         case map
         /// The map beside the secondary pane (iPhone Duo, unfolded).
         case mapPane = "map-pane"
@@ -561,15 +572,62 @@ struct ScreenshotMode: Sendable, Equatable {
         /// Not a store screenshot: a red top half over a blue bottom half, shown without joining
         /// an event, so the capture script can tell which way a display's capture is rotated.
         case orientationProbe = "orientation-probe"
+        /// Ask Attnd's chat over Home, with `assistantTurns` answered by the router.
+        case assistant
+        /// The real Live Activity, started over Home (captured on the locked simulator's Lock Screen).
+        case liveActivity = "live-activity"
+        /// The Live Activity's Lock Screen view drawn by the app on a Lock Screen–style background.
+        case liveActivityPreview = "live-activity-preview"
 
         var tab: EventTab {
             switch self {
+            case .home, .assistant, .liveActivity, .liveActivityPreview: return .home
             case .map, .mapPane, .orientationProbe: return .map
             case .locations, .location: return .locations
             case .schedule:             return .schedule
             case .updates:              return .notifications
             }
         }
+
+        /// Screens that show My schedule: a few entries are put in it (in memory, `seed`).
+        var seedsMySchedule: Bool {
+            switch self {
+            case .home, .assistant, .liveActivity, .liveActivityPreview: return true
+            default: return false
+            }
+        }
+
+        var showsLiveActivity: Bool { self == .liveActivity || self == .liveActivityPreview }
+    }
+
+    /// What the `assistant` screen asks, in order: both answered by the rule-based router (the
+    /// on-device model is never used in screenshot mode). The second is a plan request
+    /// (`PlanProposals.sequence`), so the chat ends on a proposal card.
+    static let assistantTurns = ["What's on now?", "Music, then tacos, then more music"]
+
+    /// My schedule for the screens that show it (in memory only, never stored): the set on now
+    /// (the latest one that started), then up to three later sets at another place than the one
+    /// before, each after the previous one ends; plus one saved place with a photo that none of
+    /// them is at. Items without a time or a place are skipped. Pure (DisplayLogicTests).
+    static func seed(schedule: [ScheduleItem], locations: [Location], now: Date) -> (items: [Int], place: Int?) {
+        let timed = schedule
+            .compactMap { item -> (start: Date, end: Date, item: ScheduleItem)? in
+                guard let start = item.startTime, item.locationId != nil else { return nil }
+                let end = item.endTime.flatMap { $0 > start ? $0 : nil } ?? start.addingTimeInterval(3600)
+                return (start, end, item)
+            }
+            .sorted { ($0.start, $0.item.id) < ($1.start, $1.item.id) }
+        var picked: [(start: Date, end: Date, item: ScheduleItem)] = []
+        if let current = timed.last(where: { $0.start <= now && $0.end > now }) {
+            picked.append(current)
+        }
+        for entry in timed where entry.start > now && picked.count < 4 {
+            if let last = picked.last, entry.start < last.end || entry.item.locationId == last.item.locationId { continue }
+            picked.append(entry)
+        }
+        let used = Set(picked.compactMap(\.item.locationId))
+        let place = locations.first { $0.imageUrl != nil && !used.contains($0.id) }?.id
+        return (picked.map(\.item.id), place)
     }
 
     var screen: Screen = .map
@@ -638,9 +696,21 @@ struct ScreenshotMode: Sendable, Equatable {
             .appendingPathComponent("attnd-screenshot-ready")
     }
 
+    private static var backgroundURL: URL? {
+        markerURL?.deletingLastPathComponent().appendingPathComponent("attnd-screenshot-background")
+    }
+
     static func clearMarker() {
-        guard let url = markerURL else { return }
-        try? FileManager.default.removeItem(at: url)
+        for url in [markerURL, backgroundURL].compactMap({ $0 }) {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    /// The scene went to the background (the capture script locked the simulator): written once
+    /// per launch for the Live Activity screens, so the script knows the lock took.
+    static func noteBackground() {
+        guard current?.screen.showsLiveActivity == true, let url = backgroundURL else { return }
+        try? Data("background\n".utf8).write(to: url, options: .atomic)
     }
 
     /// "ready <screen> <W>x<H>" or "failed <reason>" for the capture script.

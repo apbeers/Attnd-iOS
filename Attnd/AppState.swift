@@ -975,7 +975,9 @@ final class AppState {
     /// event share one request; a 304 just marks the content as fresh.
     /// `silent` (polls and pushes) doesn't toggle `isLoading`, so no spinners
     /// flash; errors are recorded the same way as any refresh.
-    func refreshBundle(silent: Bool = false, source: RefreshSource = .foreground) async {
+    /// `fresh` (the preview phone's long-poll): a fetch already in flight is waited for, then
+    /// this one fetches again, since that fetch may have started before the change it was told about.
+    func refreshBundle(silent: Bool = false, source: RefreshSource = .foreground, fresh: Bool = false) async {
         guard let eventId = currentEvent?.id else { return }
         // Right after a fetch (a join's, say) a foreground or poll refresh adds nothing; pushes and
         // pull to refresh always go (network trace: 3 bundle requests within a minute).
@@ -985,7 +987,7 @@ final class AppState {
         }
         if let inflight = inflightRefresh, inflight.eventId == eventId {
             await inflight.task.value
-            return
+            guard fresh, currentEvent?.id == eventId, !Task.isCancelled else { return }
         }
         let token = UUID()
         let task = Task { await self.fetchBundle(eventId: eventId, silent: silent, source: source) }
@@ -1453,7 +1455,8 @@ final class AppState {
             let delay = ContentUpdatePolicy.jitter(maxMilliseconds: payload.jitterMilliseconds)
             try? await Task.sleep(for: delay)
             guard currentEvent?.id == eventId else { return false }
-            await refreshBundle(silent: true, source: .push)
+            // `fresh`: a fetch in flight may predate the version this push announces.
+            await refreshBundle(silent: true, source: .push, fresh: true)
             let ms = (ContinuousClock.now - received).wholeMilliseconds
             PerfMetrics.shared.record(.perfPushRefreshDelay, detail: PerfBucket.pushRefreshDelay(ms: ms))
             await diskTask?.value
@@ -1887,9 +1890,11 @@ final class AppState {
                 guard !Task.isCancelled, currentEvent?.id == event.id else { return }
                 switch PreviewPoll.next(answer, since: since) {
                 case .refresh:
-                    // At once, no random wait (a preview phone). A refresh that didn't move the
-                    // version (offline, an error) waits before asking again.
-                    await refreshBundle(silent: true, source: .push)
+                    // At once, no random wait (a preview phone), and `fresh`: a fetch already in
+                    // flight may have started before the change and answer the old version, so this
+                    // one fetches after it instead of sharing it (Dec 2, 2026: that cost a 15 s wait).
+                    // A refresh that didn't move the version (offline, an error) waits before asking again.
+                    await refreshBundle(silent: true, source: .push, fresh: true)
                     if contentVersion == since { try await Task.sleep(for: .seconds(15)) }
                 case .wait(let seconds):
                     if seconds > 0 { try await Task.sleep(for: .seconds(seconds)) }

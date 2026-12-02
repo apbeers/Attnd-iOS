@@ -1,6 +1,7 @@
 # attnd-ios's architecture rules for scripts/arch/check.py (the same engine as attnd-web's; how it works, the matchers,
 # the severities and how to add a rule: ../Attnd-Web/docs/system/architecture-checks.md → App rules).
-# Every rule starts at severity "warn" (reported, never fails CI); flip one to "error" once it is clean.
+# Every rule starts at severity "warn" (reported, never fails CI); flip one to "error" once it is clean. Since
+# 2026-12-02 every rule here is "error" (docs/decisions.md).
 # Allow-lists say why next to each entry.
 
 [repo]
@@ -14,7 +15,7 @@ annotations_per_rule = 10
 [[rule]]
 id = "no-package-managers"
 area = "packages"
-severity = "warn"
+severity = "error"
 matcher = "file_paths"
 description = "Apple frameworks only: no Swift Package Manager, CocoaPods or Carthage manifests in the repo."
 doc = "docs/stack.md"
@@ -25,7 +26,7 @@ message = "package manager file {file}"
 [[rule]]
 id = "no-project-packages"
 area = "packages"
-severity = "warn"
+severity = "error"
 matcher = "pattern"
 description = "The Xcode project references no Swift packages."
 doc = "docs/stack.md"
@@ -37,7 +38,7 @@ message = "package reference {match}"
 [[rule]]
 id = "system-frameworks"
 area = "packages"
-severity = "warn"
+severity = "error"
 matcher = "pattern"
 description = "Swift files import only the Apple frameworks on the approved list."
 doc = "docs/stack.md"
@@ -56,7 +57,7 @@ message = "imports {value}, which is not on the approved framework list"
 [[rule]]
 id = "app-clip-sources"
 area = "components"
-severity = "warn"
+severity = "error"
 matcher = "xcode_membership"
 description = "Every .swift file in Attnd/ is compiled by both the app and the App Clip (both compile-sources lists)."
 doc = "docs/features/app-clip.md"
@@ -69,7 +70,7 @@ memberships = ["Attnd/compile-sources", "AttndAppClip/compile-sources"]
 [[rule]]
 id = "no-app-clip-conditions"
 area = "components"
-severity = "warn"
+severity = "error"
 matcher = "pattern"
 description = "No APP_CLIP compilation condition and no #if APP_CLIP: the clip and the app are identical."
 doc = "docs/features/app-clip.md"
@@ -84,7 +85,7 @@ message = "{match}"
 [[rule]]
 id = "pure-logic-imports"
 area = "layering"
-severity = "warn"
+severity = "error"
 matcher = "pattern"
 description = "The pure-logic files (built and tested on Linux by scripts/linux_harness.sh) import Foundation only: no SwiftUI, UIKit, ActivityKit or other Apple-only framework."
 doc = "docs/testing.md"
@@ -108,9 +109,9 @@ message = "a pure-logic file imports {value}"
 [[rule]]
 id = "network-in-api-client"
 area = "layering"
-severity = "warn"
+severity = "error"
 matcher = "pattern"
-description = "Only the API client talks to the network: no URLSession outside Attnd/APIClient.swift."
+description = "Only the API client talks to the network: no URLSession in views, models or controllers; the allow-list names the two exceptions (public images, App Attest)."
 doc = "docs/api-notes.md"
 hint = "Add the request to APIClient (auth, attestation, retries, logging and the request id live there) and call that."
 paths = ["Attnd/**/*.swift", "AttndWidgets/**/*.swift"]
@@ -119,17 +120,19 @@ code_only = true
 message = "{match} outside the API client"
 [rule.allow]
 "Attnd/APIClient.swift" = "the API client"
+"Attnd/ImageStore.swift" = "public images (Cloudinary / Google) to disk and the HTTP-cached live place photos: no auth, request id or attestation, so not through APIClient"
+"Attnd/AttestationManager.swift" = "App Attest's own unauthenticated /api/v1/attest/ calls: APIClient's auth depends on them (through APIClient they would recurse)"
 
 [[rule]]
 id = "storage-through-stores"
 area = "layering"
-severity = "warn"
+severity = "error"
 matcher = "pattern"
-description = "UserDefaults and the Keychain only through the storage layer (AppState, PlanStore, KeychainHelper)."
+description = "UserDefaults and the Keychain only through the storage layer (AppState, PlanStore, Preferences, KeychainHelper). Reading launch arguments (UserDefaults' argument domain) isn't storage."
 doc = "docs/storage.md"
-hint = "Read and write through AppState / PlanStore / KeychainHelper and list the key in docs/storage.md."
+hint = "Read and write through AppState / PlanStore / Preferences (a typed accessor per key) / KeychainHelper and list the key in docs/storage.md."
 paths = ["Attnd/**/*.swift", "AttndWidgets/**/*.swift"]
-pattern = '\bUserDefaults\b|\bSecItem\w+\s*\(|\bkSec\w+'
+pattern = '\bUserDefaults\b(?!\.standard\.volatileDomain\b|\.argumentDomain\b)|\bSecItem\w+\s*\(|\bkSec\w+'
 code_only = true
 once_per_file = true
 message = "{match} outside the storage layer"
@@ -137,13 +140,15 @@ message = "{match} outside the storage layer"
 "Attnd/AppState.swift" = "the storage layer: preferences"
 "Attnd/PlanStore.swift" = "the storage layer: per-event plan data"
 "Attnd/KeychainHelper.swift" = "the storage layer: the Keychain"
+"Attnd/Preferences.swift" = "the storage layer: device keys outside an event (server switch, App Attest key id, logging, Live Activity starts)"
+"Attnd/AppHandover.swift" = "the storage layer's App Clip → app handover: copies the clip's UserDefaults into the app's (both passed in; pure, tested on Linux)"
 
 # --- conventions -----------------------------------------------------------------------------------------------------
 
 [[rule]]
 id = "no-print"
 area = "conventions"
-severity = "warn"
+severity = "error"
 matcher = "pattern"
 description = "No print / debugPrint / NSLog: log through AppLog with a catalogue event."
 doc = "docs/logging.md"
@@ -155,7 +160,7 @@ code_only = true
 [[rule]]
 id = "no-silent-catch"
 area = "conventions"
-severity = "warn"
+severity = "error"
 matcher = "silent_catch"
 description = "Every catch logs (AppLog), rethrows, catches a named outcome (`catch is CancellationError`, `catch APIError.notFound`) or says `// Not logged: <why>`."
 doc = "docs/logging.md"
@@ -170,7 +175,7 @@ clause_ok = '^(?!let\b|var\b)\S'
 [[rule]]
 id = "event-time-zone"
 area = "conventions"
-severity = "warn"
+severity = "error"
 matcher = "pattern"
 description = "Times are shown in the event's time zone, never the device's: no TimeZone.current / Calendar.current outside the allow-list."
 doc = "docs/api-notes.md"
@@ -178,13 +183,15 @@ hint = "Use the event's zone (EventTimeFormat / the bundle's timezone); if the d
 paths = ["Attnd/**/*.swift", "AttndWidgets/**/*.swift"]
 pattern = '\b(?:TimeZone|Calendar)\.(?:current|autoupdatingCurrent)\b'
 code_only = true
+[rule.allow]
+"Attnd/LiveActivityModel.swift" = "decoding a Live Activity's saved attributes from an older build without the event's zone: the device's zone is the only one left (new activities always carry it)"
 
 # --- data / api ------------------------------------------------------------------------------------------------------
 
 [[rule]]
 id = "lenient-decoding"
 area = "api"
-severity = "warn"
+severity = "error"
 matcher = "pattern"
 description = "API models decode leniently (the `lenient` / `lossyArray` helpers in Models.swift): no `try c.decode(` of a required key, so a missing or mistyped field never fails the bundle."
 doc = "docs/api-notes.md"
@@ -193,6 +200,9 @@ paths = ["Attnd/Models.swift", "Attnd/ScreenLayout.swift", "Attnd/TabLayout.swif
          "Attnd/Component.swift"]
 pattern = '\btry\s+\w+\.decode\s*\(\s*[\w.\[\]]+\.self\s*,\s*forKey:\s*\.(\w+)'
 code_only = true
+# Required on purpose: an entry without an id is dropped (lossyArray), and a bundle / join answer without its event
+# can't be shown at all. Every other key decodes leniently.
+allow_values = ["id", "event"]
 message = "required key `{value}`: {match}"
 
 # --- components: one renderer ----------------------------------------------------------------------------------------
@@ -200,7 +210,7 @@ message = "required key `{value}`: {match}"
 [[rule]]
 id = "one-renderer"
 area = "components"
-severity = "warn"
+severity = "error"
 matcher = "pattern"
 description = "Screen sections and assistant blocks are drawn by the one renderer (ScreenComponentView in ScreenLayoutViews.swift, ComponentView / AssistantBlockView in AssistantBlockView.swift): no other view switches over section or block types."
 doc = "../Attnd-Web/docs/shared/screens.md#5-the-one-renderer-and-the-screens-drawn-from-layouts"
@@ -219,7 +229,7 @@ message = "a view dispatches on types itself: {match}"
 [[rule]]
 id = "docs-check"
 area = "conventions"
-severity = "warn"
+severity = "error"
 matcher = "docs_check"
 description = "scripts/docs/check.py passes: front matter, owners, links, docs/files.md lists every Swift file."
 doc = "docs/README.md"

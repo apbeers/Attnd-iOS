@@ -48,8 +48,7 @@ actor AttestationManager {
 
     private let attestBaseURL = "https://\(APIClient.serverHost)/api/v1/attest"
 
-    // UserDefaults key for the persisted App Attest key ID
-    private let keyIdDefaultsKey = "com.arcu.attnd.attest.keyId"
+    // The persisted App Attest key id: `Preferences.attestKeyId`.
 
     // Keychain key for the JWT
     private let jwtKeychainKey = "com.arcu.attnd.attest.jwt"
@@ -144,7 +143,7 @@ actor AttestationManager {
             )
         } catch {
             // Invalid key — clear so a new one is generated next time
-            UserDefaults.standard.removeObject(forKey: keyIdDefaultsKey)
+            Preferences.attestKeyId = nil
             throw AttestationManagerError.attestationFailed(error.localizedDescription)
         }
 
@@ -160,12 +159,12 @@ actor AttestationManager {
     }
 
     private func resolvedKeyId() async throws -> String {
-        if let stored = UserDefaults.standard.string(forKey: keyIdDefaultsKey) {
+        if let stored = Preferences.attestKeyId {
             return stored
         }
         do {
             let newKeyId = try await DCAppAttestService.shared.generateKey()
-            UserDefaults.standard.set(newKeyId, forKey: keyIdDefaultsKey)
+            Preferences.attestKeyId = newKeyId
             return newKeyId
         } catch {
             throw AttestationManagerError.keyGenerationFailed(error.localizedDescription)

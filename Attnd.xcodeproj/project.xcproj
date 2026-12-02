@@ -102,6 +102,18 @@
             "AttndAppClip/compile-sources",
           ],
         }, {
+          "path": "ImageStore.swift",
+          "target-membership": [
+            "Attnd/compile-sources",
+            "AttndAppClip/compile-sources",
+          ],
+        }, {
+          "path": "Preferences.swift",
+          "target-membership": [
+            "Attnd/compile-sources",
+            "AttndAppClip/compile-sources",
+          ],
+        }, {
           "path": "AppLog.swift",
           "target-membership": [
             "Attnd/compile-sources",

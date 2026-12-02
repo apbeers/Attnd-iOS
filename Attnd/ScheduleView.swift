@@ -483,36 +483,27 @@ struct ScheduleItemDetailView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
-    @ViewBuilder
+    /// One section, drawn by the one renderer (`ScreenComponentView`'s item-detail branches).
     private func section(_ section: LayoutSection, now: Date) -> some View {
-        switch section.type {
-        case "header": header(section, now: now)
-        case "about":
-            let about = AboutText.merged(description: item.description, about: item.context?.about)
-            if !about.isEmpty {
-                Section(section.title ?? "About") {
-                    Text(about)
-                }
-            }
-        // API-018: performers, price / age / accessibility, links.
-        case "performers":
-            if let context = item.context { PerformersSection(performers: context.performers, title: section.title) }
-        case "good_to_know":
-            if let context = item.context { ItemFactsSection(context: context, title: section.title) }
-        case "links":
-            if let context = item.context { ContextLinksSection(links: context.links, title: section.title) }
-        case "countdown":
-            Section(section.title ?? "Starts In") {
-                Countdown(item: item)
-            }
-        case "place_link": placeLink(section)
-        // "ask_about": removed Nov 21, 2026 (no Ask About This); older layouts draw nothing.
-        default:
-            EmptyView()
-        }
+        ScreenComponentView(
+            component: ComponentCatalogue.component(section, subject: EntityRef(kind: .schedule, id: item.id), screen: .itemDetail),
+            now: now,
+            open: { appState.open($0) },
+            subject: .item(item)
+        )
     }
+}
 
-    private func header(_ section: LayoutSection, now: Date) -> some View {
+/// The item detail's header (the renderer's `header` on the item detail): name, time with the
+/// zone note, status with progress, tags.
+struct ItemDetailHeader: View {
+    let item: ScheduleItem
+    let section: Component
+    let now: Date
+
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
         Section {
             VStack(alignment: .leading, spacing: 8) {
                 Text(item.name).font(.title2.bold())
@@ -552,8 +543,16 @@ struct ScheduleItemDetailView: View {
             }
         }
     }
+}
 
-    private func placeLink(_ section: LayoutSection) -> some View {
+/// The item's place (the renderer's `place_link`): a link to it with the distance, or "General".
+struct ItemPlaceLink: View {
+    let item: ScheduleItem
+    let section: Component
+
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
         Section(section.title ?? "Location") {
             if let location = appState.location(id: item.locationId) {
                 NavigationLink(value: location) {

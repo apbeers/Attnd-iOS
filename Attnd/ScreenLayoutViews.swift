@@ -188,20 +188,64 @@ private struct HomeScreen: View {
     }
 }
 
-/// A screen component (Home's sections, and the same components in chat answers), drawn in the
-/// Home tab's style. Reached through `ComponentView`.
+/// What a screen hands the one renderer with its sections when it has a subject of its own (Android
+/// `DetailHost`): the item detail's item, the place detail's place, the event on the event's info
+/// page and in Options' event rows. Home and chat answers have none.
+enum ScreenSubject {
+    case item(ScheduleItem)
+    case place(Location)
+    case event(Event)
+}
+
+/// The one renderer's screen side (shared screens §5; the one `switch` over section types): Home's
+/// sections and the same components in chat answers, drawn in the Home tab's style, and the sections
+/// of the screens that draw a type their own way (`component.screen`: the item detail's and the
+/// event info's List sections, the place detail's stack, Options' event rows) with their `subject`.
+/// Reached through `ComponentView`, or directly from those screens.
 struct ScreenComponentView: View {
     let component: Component
     let now: Date
     let open: (SearchTarget) -> Void
+    /// A detail screen's subject (`component.screen` says which screen); nil on Home and in chat.
+    var subject: ScreenSubject? = nil
 
     @Environment(AppState.self) private var appState
 
     private var section: Component { component }
 
+    private var detailItem: ScheduleItem? {
+        if case .item(let item) = subject { return item }
+        return nil
+    }
+
+    private var detailPlace: Location? {
+        if case .place(let location) = subject { return location }
+        return nil
+    }
+
+    private var detailEvent: Event? {
+        if case .event(let event) = subject { return event }
+        return nil
+    }
+
+    /// The item detail and the event's info page are Lists of sections.
+    private var isEventInfo: Bool { component.screen == .eventInfo }
+
     var body: some View {
         switch component.type {
-        case "header": header
+        case "header":
+            switch component.screen ?? .home {
+            case .itemDetail:
+                if let item = detailItem { ItemDetailHeader(item: item, section: section, now: now) }
+            case .placeDetail:
+                if let location = detailPlace { PlaceDetailHeader(location: location, section: section, now: now) }
+            case .eventInfo:
+                eventInfoHeader
+            case .optionsEvent:
+                if let event = detailEvent { EventHeader(event: event, logoUrl: appState.logoUrl) }
+            default:
+                header
+            }
         case "urgent": urgent
         case "my_schedule":
             MyScheduleUpNext(now: now, title: section.title, limit: section.limit ?? 5, open: open)
@@ -215,31 +259,102 @@ struct ScreenComponentView: View {
             CompactList(targets: appState.notifications.prefix(section.limit ?? 3).map { SearchTarget.notification($0.id) },
                         title: section.title ?? "Latest Updates", onSelect: open)
                 .blockCardBackground()
-        case "faq": faq
+        case "faq":
+            if isEventInfo {
+                EventFAQSection(faq: detailEvent?.context?.faq ?? [], title: section.title, limit: section.limit)
+            } else {
+                faq
+            }
         case "getting_there":
-            textCard(section.title ?? "Getting There", appState.currentEvent?.context?.gettingThere ?? "")
-        case "about": about
-        case "links": links
+            eventText(section.title ?? "Getting There", appState.currentEvent?.context?.gettingThere ?? "")
+        case "about":
+            switch component.screen ?? .home {
+            case .itemDetail: itemAbout
+            case .placeDetail: placeAbout
+            case .eventInfo:
+                if let event = detailEvent {
+                    ContextTextSection(title: section.title ?? "About", text: event.description)
+                    // API-018: the organizer's notes for the assistant.
+                    ContextTextSection(title: section.title ?? "Details", text: event.context?.about ?? "")
+                }
+            default:
+                about
+            }
+        case "links":
+            switch component.screen ?? .home {
+            case .itemDetail:
+                if let context = detailItem?.context { ContextLinksSection(links: context.links, title: section.title) }
+            case .placeDetail:
+                if let location = detailPlace { PlaceLinks(links: location.context?.links ?? [], website: location.website) }
+            case .eventInfo:
+                ContextLinksSection(links: detailEvent?.context?.links ?? [], title: section.title)
+            default:
+                links
+            }
         case "flyer":
             if let flyer = appState.currentEvent?.flyerUrl {
                 Gallery(images: [GalleryImage.flyer(flyer)], title: section.title ?? "Flyer")
             }
         case "website":
-            if let website = appState.currentEvent?.websiteUrl {
+            if component.screen == .optionsEvent {
+                if let website = detailEvent?.websiteUrl { EventWebsiteLink(url: website) }
+            } else if let website = appState.currentEvent?.websiteUrl {
                 EventWebsiteLink(url: website)
                     .blockCardBackground()
             }
-        case "menu": menu
+        case "event_info_link":
+            // Options' row to the event's info page (API-018: FAQ, amenities, getting there…).
+            if component.screen == .optionsEvent, detailEvent?.context != nil {
+                NavigationLink {
+                    EventInfoView()
+                } label: {
+                    Label(section.title ?? "FAQ, Amenities & Getting There", systemImage: "info.circle")
+                }
+            }
+        case "menu":
+            if component.screen == .placeDetail {
+                if let menu = detailPlace?.context?.menu, !menu.isEmpty { MenuList(menu: menu, title: section.title) }
+            } else {
+                menu
+            }
         case "hours":
-            textCard(section.title ?? "Hours", appState.location(id: subjectId(.location))?.context?.hours ?? "")
-        case "performers": performers
-        case "amenities": amenities
+            if component.screen == .placeDetail {
+                if let hours = detailPlace?.context?.hours, !hours.isEmpty { PlaceHoursLine(hours: hours) }
+            } else {
+                textCard(section.title ?? "Hours", appState.location(id: subjectId(.location))?.context?.hours ?? "")
+            }
+        case "performers":
+            if component.screen == .itemDetail {
+                if let context = detailItem?.context { PerformersSection(performers: context.performers, title: section.title) }
+            } else {
+                performers
+            }
+        case "good_to_know":
+            if let context = detailItem?.context {
+                ItemFactsSection(context: context, title: section.title)
+            } else if let context = detailPlace?.context {
+                PlaceFactsLines(context: context)
+            }
+        case "place_link":
+            if let item = detailItem { ItemPlaceLink(item: item, section: section) }
+        case "walk_map":
+            if let location = detailPlace { PlaceWalkSection(location: location) }
+        case "directions":
+            if let location = detailPlace, location.coordinate != nil { PlaceDirectionsButton(location: location) }
+        case "at_this_location":
+            if let location = detailPlace { PlaceAtThisLocation(location: location, section: section, now: now) }
+        case "amenities":
+            if isEventInfo {
+                EventAmenitiesSection(amenities: detailEvent?.context?.amenities ?? [], title: section.title)
+            } else {
+                amenities
+            }
         case "accessibility":
-            textCard(section.title ?? "Accessibility", appState.currentEvent?.context?.accessibility ?? "")
+            eventText(section.title ?? "Accessibility", appState.currentEvent?.context?.accessibility ?? "")
         case "policies":
-            textCard(section.title ?? "Policies", appState.currentEvent?.context?.policies ?? "")
+            eventText(section.title ?? "Policies", appState.currentEvent?.context?.policies ?? "")
         case "weather_plan":
-            textCard(section.title ?? "Weather Plan", appState.currentEvent?.context?.weatherPlan ?? "")
+            eventText(section.title ?? "Weather Plan", appState.currentEvent?.context?.weatherPlan ?? "")
         case "now_playing":
             NowNextStrip()
         case "map":
@@ -248,7 +363,15 @@ struct ScreenComponentView: View {
                 MiniMap(pins: Array(appState.locations.filter { $0.coordinate != nil }.prefix(MiniMap.maxPins)), showsUser: false)
             }
         case "countdown":
-            countdown
+            if component.screen == .itemDetail {
+                if let item = detailItem {
+                    Section(section.title ?? "Starts In") {
+                        Countdown(item: item)
+                    }
+                }
+            } else {
+                countdown
+            }
         case "now_next":
             NowNextStrip(locationId: section.subject.flatMap { $0.kind == .location ? $0.id : nil })
         case "update_banner":
@@ -267,6 +390,57 @@ struct ScreenComponentView: View {
 
     private func subjectId(_ kind: RefKind) -> Int? {
         section.subject.flatMap { $0.kind == kind ? $0.id : nil }
+    }
+
+    /// The event's info page: the header with the website when the layout shows it (a List section).
+    @ViewBuilder
+    private var eventInfoHeader: some View {
+        if let event = detailEvent {
+            Section {
+                EventHeader(event: event, logoUrl: appState.logoUrl)
+                if section.shows("website"), let website = event.websiteUrl {
+                    EventWebsiteLink(url: website)
+                }
+            }
+        }
+    }
+
+    /// One of the event's text parts: a List section on the event's info page (the event there is
+    /// the subject's), a card elsewhere.
+    @ViewBuilder
+    private func eventText(_ title: String, _ text: String) -> some View {
+        if isEventInfo {
+            ContextTextSection(title: title, text: text)
+        } else {
+            textCard(title, text)
+        }
+    }
+
+    /// The item detail's about (a List section).
+    @ViewBuilder
+    private var itemAbout: some View {
+        if let item = detailItem {
+            let text = AboutText.merged(description: item.description, about: item.context?.about)
+            if !text.isEmpty {
+                Section(section.title ?? "About") {
+                    Text(text)
+                }
+            }
+        }
+    }
+
+    /// The place detail's about: the layout's title, then the description and API-018's about, once.
+    @ViewBuilder
+    private var placeAbout: some View {
+        if let location = detailPlace {
+            if let title = section.title {
+                Text(title).font(.title3.bold())
+            }
+            let text = AboutText.merged(description: location.description, about: location.context?.about)
+            if !text.isEmpty {
+                Text(text).font(.body)
+            }
+        }
     }
 
     /// A place's menu (API-018), in a card.

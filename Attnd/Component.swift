@@ -26,9 +26,16 @@ struct Component: Hashable, Sendable {
     var show: [String] = []
     var when: [String] = []
     var block: AssistantBlock? = nil
+    /// The screen whose layout placed it, when that screen draws the type its own way (the item /
+    /// place detail, the event's info page, Options' event rows); nil = Home's style (Home, the
+    /// catalogue 2 screens and chat answers). `ScreenComponentView` reads it.
+    var screen: LayoutScreen? = nil
 
     /// The subject of a detail-style component (a place's menu, an item's performers).
     var subject: EntityRef? { ids.first }
+
+    /// A part the layout shows (an item or place header's time, tags…).
+    func shows(_ part: String) -> Bool { show.contains(part) }
 }
 
 /// What one component type is allowed to do.
@@ -157,9 +164,12 @@ enum ComponentCatalogue {
     // MARK: Inputs
 
     /// A layout section (API-024) as a component; `subject` = the detail screen's item or place.
-    static func component(_ section: LayoutSection, subject: EntityRef? = nil) -> Component {
+    /// A layout section as a component; `subject` = the detail screen's item or place, `screen` =
+    /// the screen drawing it when that isn't Home's style (see `Component.screen`).
+    static func component(_ section: LayoutSection, subject: EntityRef? = nil, screen: LayoutScreen? = nil) -> Component {
         Component(type: canonical(section.type), ids: subject.map { [$0] } ?? [], title: section.title,
-                  limit: section.limit, show: section.show, when: section.when)
+                  limit: section.limit, show: section.show, when: section.when,
+                  screen: screen == .home ? nil : screen)
     }
 
     /// A chat block as a component (a `.component` block is its component).

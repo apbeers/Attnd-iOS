@@ -87,7 +87,6 @@ extension Notification.Name {
 enum ServerSwitch {
     static let productionHost = "attnd.app"
     static let devHost = "dev.attnd.app"
-    static let choiceKey = "pref.serverChoice"
 
     enum Choice: String, CaseIterable, Sendable {
         case production, dev
@@ -107,7 +106,7 @@ enum ServerSwitch {
     }()
 
     static var storedChoice: Choice? {
-        UserDefaults.standard.string(forKey: choiceKey).flatMap(Choice.init(rawValue:))
+        Preferences.serverChoice.flatMap(Choice.init(rawValue:))
     }
 
     /// Pure (unit-tested): the build's host unless the install is switchable and a choice was made.

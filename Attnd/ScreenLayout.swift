@@ -514,6 +514,21 @@ enum DetailColumns {
         guard !leading.isEmpty, trailing.count >= 3 else { return nil }
         return (leading, trailing)
     }
+
+    /// The place detail's context parts (hours, good to know, menu, links) are one group.
+    static let placeContextGroup: Set<String> = ["hours", "good_to_know", "menu", "links"]
+    /// Place detail sections that always follow a divider (unless first).
+    static let placeDividedTypes: Set<String> = ["about", "at_this_location", "now_next"]
+
+    /// The place detail's spacing (moved from LocationsView, Dec 2, 2026): a divider before About,
+    /// the schedule and now / next, and before the context group unless About or the group came
+    /// just before, as on the fixed screen. Never before the first section.
+    static func dividerBefore(_ section: LayoutSection, previous: LayoutSection?) -> Bool {
+        guard let previous else { return false }
+        if placeDividedTypes.contains(section.type) { return true }
+        return placeContextGroup.contains(section.type) && !placeContextGroup.contains(previous.type)
+            && previous.type != "about"
+    }
 }
 
 /// Home in tabletop posture (iPhone Duo partly folded, the fold across the middle): the top half

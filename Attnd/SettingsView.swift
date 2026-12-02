@@ -365,31 +365,14 @@ private struct OptionsEventRows: View {
         let sections = appState.screenSections(.optionsEvent, now: .now) { bundle, state in
             ScreenFacts.event(bundle, state)
         }
+        // The one renderer draws each row (ScreenComponentView's Options branches).
         ForEach(sections, id: \.type) { section in
-            row(section)
-        }
-    }
-
-    @ViewBuilder
-    private func row(_ section: LayoutSection) -> some View {
-        switch section.type {
-        case "header":
-            EventHeader(event: event, logoUrl: appState.logoUrl)
-        case "website":
-            if let website = event.websiteUrl {
-                EventWebsiteLink(url: website)
-            }
-        case "event_info_link":
-            // API-018: FAQ, amenities, getting there… (the event's info page).
-            if event.context != nil {
-                NavigationLink {
-                    EventInfoView()
-                } label: {
-                    Label(section.title ?? "FAQ, Amenities & Getting There", systemImage: "info.circle")
-                }
-            }
-        default:
-            EmptyView()
+            ScreenComponentView(
+                component: ComponentCatalogue.component(section, screen: .optionsEvent),
+                now: .now,
+                open: { appState.open($0) },
+                subject: .event(event)
+            )
         }
     }
 }

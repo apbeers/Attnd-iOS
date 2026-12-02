@@ -274,17 +274,6 @@ final class LogCore: @unchecked Sendable {
         }
     }
 
-    private enum Keys {
-        static let devCode = "log.devCode"
-        static let debugCode = "log.debugMode.code"
-        static let debugUntil = "log.debugMode.until"
-        static let debugSince = "log.debugMode.since"
-        static let cursor = "log.upload.cursor"
-        static let anonId = "log.anon.id"
-        static let anonMonth = "log.anon.month"
-        static let errorUploads = "log.errorUploads"
-    }
-
     /// The pause before an error upload, so a burst is one upload.
     static let errorUploadDelay: Duration = .seconds(2)
 
@@ -323,13 +312,12 @@ final class LogCore: @unchecked Sendable {
 
     /// This month's `anon_id` (made and stored on the month's first launch).
     private static func storedAnonymousID(now: Date) -> String {
-        let defaults = UserDefaults.standard
         let resolved = AnonymousID.resolve(
-            storedId: defaults.string(forKey: Keys.anonId), storedMonth: defaults.string(forKey: Keys.anonMonth), now: now
+            storedId: Preferences.logAnonId, storedMonth: Preferences.logAnonMonth, now: now
         )
         if resolved.changed {
-            defaults.set(resolved.id, forKey: Keys.anonId)
-            defaults.set(resolved.month, forKey: Keys.anonMonth)
+            Preferences.logAnonId = resolved.id
+            Preferences.logAnonMonth = resolved.month
         }
         return resolved.id
     }
@@ -385,9 +373,8 @@ final class LogCore: @unchecked Sendable {
 
     private func rotateAnonymousID(now: Date) {
         let id = LogContext.randomHex16()
-        let defaults = UserDefaults.standard
-        defaults.set(id, forKey: Keys.anonId)
-        defaults.set(AnonymousID.month(of: now), forKey: Keys.anonMonth)
+        Preferences.logAnonId = id
+        Preferences.logAnonMonth = AnonymousID.month(of: now)
         lock.withLock {
             state.anonId = id
             state.anonMonthEnd = AnonymousID.monthEnd(after: now)
@@ -421,10 +408,9 @@ final class LogCore: @unchecked Sendable {
     /// Spends one of the hour's 20 error uploads (stored across launches); false when none is left.
     func spendErrorUpload(now: Date = .now) -> Bool {
         lock.withLock {
-            let defaults = UserDefaults.standard
-            var budget = ErrorUploadBudget(sent: defaults.array(forKey: Keys.errorUploads) as? [Double] ?? [])
+            var budget = ErrorUploadBudget(sent: Preferences.logErrorUploads)
             let allowed = budget.spend(now: now)
-            defaults.set(budget.sent, forKey: Keys.errorUploads)
+            Preferences.logErrorUploads = budget.sent
             return allowed
         }
     }
@@ -489,21 +475,20 @@ final class LogCore: @unchecked Sendable {
         pathMonitor.start(queue: queue)
 
         guard !ScreenshotMode.isActive else { return }
-        let defaults = UserDefaults.standard
         if LogPolicy.isDevBuild {
             let code: String
-            if let saved = defaults.string(forKey: Keys.devCode), DebugCode.isValid(saved) {
+            if let saved = Preferences.logDevCode, DebugCode.isValid(saved) {
                 code = saved
             } else {
                 code = DebugCode.generate()
-                defaults.set(code, forKey: Keys.devCode)
+                Preferences.logDevCode = code
             }
             activate(LogUploadSession(code: code, reason: "dev"), until: nil, since: nil)
             return
         }
-        let until = defaults.object(forKey: Keys.debugUntil) as? Double
-        if let until, let code = defaults.string(forKey: Keys.debugCode), Date(timeIntervalSince1970: until) > .now {
-            let since = (defaults.object(forKey: Keys.debugSince) as? Double).map(Date.init(timeIntervalSince1970:))
+        let until = Preferences.logDebugUntil
+        if let until, let code = Preferences.logDebugCode, Date(timeIntervalSince1970: until) > .now {
+            let since = Preferences.logDebugSince.map(Date.init(timeIntervalSince1970:))
             activate(LogUploadSession(code: code, reason: "debug_mode"), until: Date(timeIntervalSince1970: until), since: since)
             AppLog.notice(.loggingDebugMode, "Debug mode still on after a restart", [
                 "on": true, "reason": "restart", "minutes": .int(Int((until - Date.now.timeIntervalSince1970) / 60)),
@@ -522,10 +507,9 @@ final class LogCore: @unchecked Sendable {
         let until = now.addingTimeInterval(LogPolicy.debugModeDuration)
         // From now on only: production keeps no pre-roll of what came before.
         let since = now
-        let defaults = UserDefaults.standard
-        defaults.set(code, forKey: Keys.debugCode)
-        defaults.set(until.timeIntervalSince1970, forKey: Keys.debugUntil)
-        defaults.set(since.timeIntervalSince1970, forKey: Keys.debugSince)
+        Preferences.logDebugCode = code
+        Preferences.logDebugUntil = until.timeIntervalSince1970
+        Preferences.logDebugSince = since.timeIntervalSince1970
         activate(LogUploadSession(code: code, reason: "debug_mode"), until: until, since: since)
         AppLog.notice(.loggingDebugMode, "Debug mode on for 10 minutes", [
             "on": true, "reason": "user", "minutes": .int(Int(LogPolicy.debugModeDuration / 60)),
@@ -554,10 +538,9 @@ final class LogCore: @unchecked Sendable {
     }
 
     private func clearDebugDefaults() {
-        let defaults = UserDefaults.standard
-        defaults.removeObject(forKey: Keys.debugCode)
-        defaults.removeObject(forKey: Keys.debugUntil)
-        defaults.removeObject(forKey: Keys.debugSince)
+        Preferences.logDebugCode = nil
+        Preferences.logDebugUntil = nil
+        Preferences.logDebugSince = nil
     }
 
     private func activate(_ session: LogUploadSession, until: Date?, since: Date?) {
@@ -589,8 +572,8 @@ final class LogCore: @unchecked Sendable {
     // MARK: Upload cursor (the last uploaded seq)
 
     static var cursor: Int {
-        get { UserDefaults.standard.integer(forKey: Keys.cursor) }
-        set { UserDefaults.standard.set(newValue, forKey: Keys.cursor) }
+        get { Preferences.logUploadCursor }
+        set { Preferences.logUploadCursor = newValue }
     }
 
     func acknowledge(through seq: Int) {

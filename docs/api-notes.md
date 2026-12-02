@@ -36,7 +36,7 @@ shared:
 - `AppNotification.priority` (API-011): `urgent` (anything else or missing = `normal`) is shown with a red "Urgent" label and a red-tinted row in Updates, and for 12 h (until dismissed) as the prominent red `UrgentUpdateBanner` above the other tabs and in the Live Activity's urgent block.
 - Live updates (API-007): silent `content_updated` pushes drive them; `ContentView` adds a fallback `refreshBundle(silent: true)` poll at `AppState.liveRefreshInterval` (`LiveRefreshPolicy`: 60 s without a push token — not registered or registration failed — 5 min safety poll with one, 15 s while the last refresh failed). No `isLoading` spinners for polls/pushes.
 - Offline copy (API-007): every applied bundle is saved as one `SavedEvent` (raw bundle JSON + ETag + last refresh, atomic write) in `Application Support/attnd-event/event.json` (`EventStore`, excluded from backup) and restored at launch before any network, so the event opens offline. The file also records the catalogue (`SavedEvent.sections`); its ETag is only sent again for a body of this build's catalogue (`usableETag`), so a 304 never keeps a body made for another one. Network/server errors never clear it; only a 404 from the bundle (or lookup), leaving or switching events does (with the images). The App Clip uses the same code (the system may purge its storage).
-- Image cache (API-007): `ImageStore` keeps location images, the logo(s) and the flyer (image or PDF) in `Application Support/attnd-images/<sha256(url)>.<ext>` — Application Support rather than Caches because Caches may be purged exactly when the attendee is offline at the venue; excluded from backup. After every applied bundle (and on restore) it prefetches every referenced URL (4 at a time; files older than 24 h are re-downloaded, keeping the old one on failure), then deletes files the bundle no longer references; ≤ 15 MB per file, 300 MB total (largest referenced files dropped first). Views use `CachedImage` (memory → disk → network), never `AsyncImage`; `FlyerView` loads the cached file into its `WKWebView` with a sniffed MIME type.
+- Image cache (API-007): `ImageStore` (`ImageStore.swift`, with the arch rule `network-in-api-client`'s two exceptions: it and App Attest's calls) keeps location images, the logo(s) and the flyer (image or PDF) in `Application Support/attnd-images/<sha256(url)>.<ext>` — Application Support rather than Caches because Caches may be purged exactly when the attendee is offline at the venue; excluded from backup. After every applied bundle (and on restore) it prefetches every referenced URL (4 at a time; files older than 24 h are re-downloaded, keeping the old one on failure), then deletes files the bundle no longer references; ≤ 15 MB per file, 300 MB total (largest referenced files dropped first). Views use `CachedImage` (memory → disk → network), never `AsyncImage`; `FlyerView` loads the cached file into its `WKWebView` with a sniffed MIME type.
 
 ## Server-driven screens and display
 
@@ -61,9 +61,15 @@ roles, status pills, swipe to dismiss, the in-app banner) are in
   (`ScreenFacts.withinWalk(distanceMeters:)`: ≤ 8,000 m, "here" included; `LocationsView.swift`; test
   `testWithinWalkFromTheDistance`, Android's same case); the other screens have no subject at a distance.
 - **The one renderer**: `ComponentView` / `ScreenComponentView` (`ScreenLayoutViews.swift`, drawing with the
-  assistant's `Components/` library) for Home and chat components; the detail screens (`ScheduleItemDetailView`,
-  `LocationDetailView`), `EventInfoView`, Options' event rows and the map overlay draw each resolved section with their
-  own pieces. `HomeTab` / `HomeScreen`: nothing but the `home` sections, taps push the detail on Home's own stack;
+  assistant's `Components/` library) for Home and chat components, and the one `switch` over section types (arch rule
+  `one-renderer`, an error): the detail screens (`ScheduleItemDetailView`, `LocationDetailView`), `EventInfoView` and
+  Options' event rows hand each resolved section to `ScreenComponentView` as
+  `ComponentCatalogue.component(section, subject:, screen:)` with a `ScreenSubject` (the item, the place, the event).
+  `Component.screen` (nil = Home's style) picks the screen's own look: List sections on the item detail and the info
+  page, the place detail's stack, Options' rows; those parts (`ItemDetailHeader`, `ItemPlaceLink`,
+  `PlaceDetailHeader`, `PlaceWalkSection`, `PlaceDirectionsButton`, `PlaceAtThisLocation`) stay next to their screens.
+  The place detail's dividers are `DetailColumns.dividerBefore` (pure). Tests `testDetailSectionsCarryScreenAndSubject`,
+  `testPlaceDetailDividers` (Linux harness too). The map overlay draws its sections with its own pieces. `HomeTab` / `HomeScreen`: nothing but the `home` sections, taps push the detail on Home's own stack;
   Home's urgent card is `SwipeAwayUrgentCard` (a horizontal drag past 100 pt; it uses the banner's per-event dismissed
   urgent ids); the header line is `HomeHeaderText`; Up next is `MyScheduleUpNext`.
   Home's `countdown` ("Starts In"), the item `countdown` (`Countdown(item:)`, detail and chat) and the tabletop

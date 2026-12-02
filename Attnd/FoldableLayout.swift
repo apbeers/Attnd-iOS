@@ -103,7 +103,7 @@ enum ReservedRegionReader {
 enum ReservedRegionDebug {
     static var isOn: Bool {
         #if DEBUG
-        return UserDefaults.standard.bool(forKey: "AttndDebugRegions")
+        return Preferences.debugRegions
         #else
         return false
         #endif

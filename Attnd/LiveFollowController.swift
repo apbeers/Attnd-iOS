@@ -63,8 +63,6 @@ final class LiveFollowController {
 
     static let shared = LiveFollowController()
 
-    private static let scheduledStartsDefaults = "pref.liveActivity.scheduledStarts"
-
     private weak var appState: AppState?
 
     /// Activities whose push token and state we observe.
@@ -568,21 +566,18 @@ final class LiveFollowController {
     // MARK: Scheduled starts (remembered so a changed start time replaces the pending one)
 
     private func scheduledStart(of activity: Activity<EventActivityAttributes>) -> Date? {
-        let starts = UserDefaults.standard.dictionary(forKey: Self.scheduledStartsDefaults) as? [String: Double]
-        return starts?[activity.id].map(Date.init(timeIntervalSince1970:))
+        Preferences.liveActivityScheduledStarts[activity.id].map(Date.init(timeIntervalSince1970:))
     }
 
     private func rememberScheduledStart(_ date: Date, of activity: Activity<EventActivityAttributes>) {
-        var starts = UserDefaults.standard.dictionary(forKey: Self.scheduledStartsDefaults) as? [String: Double] ?? [:]
-        starts[activity.id] = date.timeIntervalSince1970
-        UserDefaults.standard.set(starts, forKey: Self.scheduledStartsDefaults)
+        Preferences.liveActivityScheduledStarts[activity.id] = date.timeIntervalSince1970
     }
 
     private func forgetScheduledStart(of activity: Activity<EventActivityAttributes>) {
-        guard var starts = UserDefaults.standard.dictionary(forKey: Self.scheduledStartsDefaults) as? [String: Double],
-              starts[activity.id] != nil else { return }
+        var starts = Preferences.liveActivityScheduledStarts
+        guard starts[activity.id] != nil else { return }
         starts[activity.id] = nil
-        UserDefaults.standard.set(starts, forKey: Self.scheduledStartsDefaults)
+        Preferences.liveActivityScheduledStarts = starts
     }
 
     // MARK: - Buttons (LiveActivityIntents.swift; the system runs them in this process)

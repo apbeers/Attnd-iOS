@@ -626,8 +626,14 @@ def http_upload(operation, chunk):
                 resp.read()
                 return
         except (urllib.error.URLError, TimeoutError) as err:
+            body = err.read().decode(errors='replace')[:400] if isinstance(err, urllib.error.HTTPError) else ''
+            if isinstance(err, urllib.error.HTTPError) and err.code == 409 and attempt > 1:
+                # An earlier attempt reached the server after all: the part is already stored.
+                print(f'Upload part already stored (409 on retry): {body}')
+                return
+            print(f'Upload part attempt {attempt} failed: {err} {body}')
             if attempt == 3:
-                sys.exit(f'Uploading a screenshot part failed: {err}')
+                sys.exit(f'Uploading a file part failed: {err} {body}')
             time.sleep(5 * attempt)
 
 

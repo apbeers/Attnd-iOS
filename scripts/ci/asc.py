@@ -324,19 +324,28 @@ def upload_experience_image(path):
     created = must('POST', '/v1/appClipAdvancedExperienceImages', body={'data': {
         'type': 'appClipAdvancedExperienceImages',
         'attributes': {'fileName': path.name, 'fileSize': len(image)}}})['data']
+    image_id = created['id']
+    existing = None
     for operation in created['attributes'].get('uploadOperations') or []:
         offset, length = operation['offset'], operation['length']
-        http_upload(operation, image[offset:offset + length])
-    must('PATCH', f'/v1/appClipAdvancedExperienceImages/{created["id"]}', body={'data': {
-        'type': 'appClipAdvancedExperienceImages', 'id': created['id'],
-        'attributes': {'uploaded': True, 'sourceFileChecksum': hashlib.md5(image).hexdigest()}}})
+        existing = http_upload(operation, image[offset:offset + length])
+        if existing:
+            break
+    if existing:
+        # Apple already holds this exact image (an earlier run uploaded it): use that asset.
+        print(f'Header image already uploaded as {existing}')
+        image_id = existing
+    else:
+        must('PATCH', f'/v1/appClipAdvancedExperienceImages/{image_id}', body={'data': {
+            'type': 'appClipAdvancedExperienceImages', 'id': image_id,
+            'attributes': {'uploaded': True, 'sourceFileChecksum': hashlib.md5(image).hexdigest()}}})
     deadline = time.time() + 10 * 60
     while time.time() < deadline:
-        state = (must('GET', f'/v1/appClipAdvancedExperienceImages/{created["id"]}')['data']['attributes']
+        state = (must('GET', f'/v1/appClipAdvancedExperienceImages/{image_id}')['data']['attributes']
                  .get('assetDeliveryState') or {})
-        print(f'Header image {created["id"]}: {state.get("state")}')
+        print(f'Header image {image_id}: {state.get("state")}')
         if state.get('state') == 'COMPLETE':
-            return created['id']
+            return image_id
         if state.get('state') == 'FAILED':
             sys.exit(f'Advanced experience header image failed: {json.dumps(state.get("errors") or [])[:400]}')
         time.sleep(10)
@@ -627,6 +636,9 @@ def http_upload(operation, chunk):
                 return
         except (urllib.error.URLError, TimeoutError) as err:
             body = err.read().decode(errors='replace')[:400] if isinstance(err, urllib.error.HTTPError) else ''
+            if isinstance(err, urllib.error.HTTPError) and err.code == 409 and 'already exists with id - ' in body:
+                # App Clip images are deduplicated by content: "Image already exists with id - <id>".
+                return body.split('already exists with id - ', 1)[1].split()[0].strip('"')
             if isinstance(err, urllib.error.HTTPError) and err.code == 409 and attempt > 1:
                 # An earlier attempt reached the server after all: the part is already stored.
                 print(f'Upload part already stored (409 on retry): {body}')

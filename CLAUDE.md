@@ -34,6 +34,8 @@ This repo's `docs/` says how **iOS** implements them and where it differs. Each 
 
 ## Rules for code here
 
+- **Before committing**, run `python3 scripts/arch/check.py --changed origin/develop` and fix the warnings in files you
+  touched (rules in `docs/arch.toml`; `../Attnd-Web/docs/system/architecture-checks.md` → App rules).
 - **Apple frameworks only**: no SPM, CocoaPods, Carthage or Firebase; push is APNs directly.
 - **The app and the App Clip are identical**: every new `.swift` file in `Attnd/` goes into both `Attnd/compile-sources`
   and `AttndAppClip/compile-sources` in `Attnd.xcodeproj/project.xcproj` (JSON, trailing commas; Xcode 27.2), and

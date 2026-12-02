@@ -31,9 +31,12 @@ implements them and where it differs.
 - `AttndTests/LoggingTests.swift`: redaction, record keys, gzip / CRC-32, debug codes, perf buckets, the upload body,
   `Retry-After`, the ring buffer.
 - `AttndTests/LogCatalogueTests.swift` (pure, also in the Linux harness): the generated enum against the JSON, the v2
-  envelope, breadcrumbs, the hourly budget, `anon_id`, sensitive keys, and two lints over `Attnd/*.swift`: no silent
-  `catch` (log or rethrow, or a named error like `catch is CancellationError`; a short allowlist with reasons) and
-  call sites with literal fields give their event's required fields.
+  envelope, breadcrumbs, the hourly budget, `anon_id`, sensitive keys, and a lint over `Attnd/*.swift`: call sites
+  with literal fields give their event's required fields.
+- No silent `catch` is the architecture check's `no-silent-catch` rule (`docs/arch.toml`; `scripts/arch/check.py`):
+  every `catch` in `Attnd/` and `AttndWidgets/` logs (`AppLog.`), throws, is a named outcome (`catch is
+  CancellationError`, `catch APIError.notFound`) or says `// Not logged: <why>`; the two old allow-listed sites are in
+  the rule's `allow` with their reasons. `print` / `NSLog` are the `no-print` rule.
 
 ## Facade and context
 

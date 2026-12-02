@@ -1,6 +1,227 @@
-# attnd-ios's architecture rules for scripts/arch/check.py (the same engine as attnd-web's; how it works, the severities
-# and how to add a rule: ../Attnd-Web/docs/system/architecture-checks.md). No rules yet: they come with the next phase,
-# each starting at severity "warn".
+# attnd-ios's architecture rules for scripts/arch/check.py (the same engine as attnd-web's; how it works, the matchers,
+# the severities and how to add a rule: ../Attnd-Web/docs/system/architecture-checks.md → App rules).
+# Every rule starts at severity "warn" (reported, never fails CI); flip one to "error" once it is clean.
+# Allow-lists say why next to each entry.
 
 [repo]
 name = "attnd-ios"
+
+[report]
+annotations_per_rule = 10
+
+# --- packages -------------------------------------------------------------------------------------------------------
+
+[[rule]]
+id = "no-package-managers"
+area = "packages"
+severity = "warn"
+matcher = "file_paths"
+description = "Apple frameworks only: no Swift Package Manager, CocoaPods or Carthage manifests in the repo."
+doc = "docs/stack.md"
+hint = "Write it with Apple's frameworks (CLAUDE.md → Rules for code here); there is no package manager."
+pattern = '(?:^|/)(?:Podfile(?:\.lock)?|Cartfile(?:\.resolved)?|Package\.swift|Package\.resolved)$|/swiftpm/'
+message = "package manager file {file}"
+
+[[rule]]
+id = "no-project-packages"
+area = "packages"
+severity = "warn"
+matcher = "pattern"
+description = "The Xcode project references no Swift packages."
+doc = "docs/stack.md"
+hint = "Remove the package from the project and use an Apple framework instead."
+paths = ["Attnd.xcodeproj/project.xcproj"]
+pattern = '(?i)"[^"\n]*(?:package-?reference|swift-?package|remote-?package)[^"\n]*"\s*:'
+message = "package reference {match}"
+
+[[rule]]
+id = "system-frameworks"
+area = "packages"
+severity = "warn"
+matcher = "pattern"
+description = "Swift files import only the Apple frameworks on the approved list."
+doc = "docs/stack.md"
+hint = "A new Apple framework is fine: add it to `allow_values` in docs/arch.toml (and say why in docs/stack.md); anything else isn't."
+paths = ["Attnd/**/*.swift", "AttndWidgets/**/*.swift", "AttndAppClip/**/*.swift"]
+pattern = '^[ \t]*(?:@\w+[ \t]+)*import[ \t]+(?:(?:struct|class|enum|protocol|func|typealias|var|let)[ \t]+)?(\w+)'
+code_only = true
+allow_values = ["Foundation", "SwiftUI", "UIKit", "MapKit", "CoreLocation", "UserNotifications", "Observation",
+                "WidgetKit", "AppIntents", "ActivityKit", "ImageIO", "CryptoKit", "CoreImage", "os", "WebKit",
+                "VisionKit", "Vision", "UniformTypeIdentifiers", "Security", "Network", "MetricKit",
+                "FoundationModels", "DeviceCheck", "CoreSpotlight", "CoreGraphics"]
+message = "imports {value}, which is not on the approved framework list"
+
+# --- components: the App Clip is the app -----------------------------------------------------------------------------
+
+[[rule]]
+id = "app-clip-sources"
+area = "components"
+severity = "warn"
+matcher = "xcode_membership"
+description = "Every .swift file in Attnd/ is compiled by both the app and the App Clip (both compile-sources lists)."
+doc = "docs/features/app-clip.md"
+hint = "Add the file to both `Attnd/compile-sources` and `AttndAppClip/compile-sources` in Attnd.xcodeproj/project.xcproj."
+paths = ["Attnd/**/*.swift"]
+trigger = ["Attnd/**/*.swift", "Attnd.xcodeproj/project.xcproj"]
+project = "Attnd.xcodeproj/project.xcproj"
+memberships = ["Attnd/compile-sources", "AttndAppClip/compile-sources"]
+
+[[rule]]
+id = "no-app-clip-conditions"
+area = "components"
+severity = "warn"
+matcher = "pattern"
+description = "No APP_CLIP compilation condition and no #if APP_CLIP: the clip and the app are identical."
+doc = "docs/features/app-clip.md"
+hint = "Make the code work the same in both; what genuinely differs is listed in docs/features/app-clip.md."
+paths = ["Attnd/**/*.swift", "AttndWidgets/**/*.swift", "AttndAppClip/**", "Config/*.xcconfig",
+         "Attnd.xcodeproj/project.xcproj"]
+pattern = '\bAPP_CLIP\b'
+message = "{match}"
+
+# --- layering --------------------------------------------------------------------------------------------------------
+
+[[rule]]
+id = "pure-logic-imports"
+area = "layering"
+severity = "warn"
+matcher = "pattern"
+description = "The pure-logic files (built and tested on Linux by scripts/linux_harness.sh) import Foundation only: no SwiftUI, UIKit, ActivityKit or other Apple-only framework."
+doc = "docs/testing.md"
+hint = "Keep the logic in the pure file and move the UI / platform part to a view or controller file (a file that gains such an import silently drops out of the Linux harness)."
+paths = ["Attnd/AppHandover.swift", "Attnd/AssistantActions.swift", "Attnd/AssistantBlockModel.swift",
+         "Attnd/AssistantFlow.swift", "Attnd/AssistantJSON.swift", "Attnd/AssistantModel.swift",
+         "Attnd/AssistantRouter.swift", "Attnd/AssistantSearch.swift", "Attnd/Component.swift",
+         "Attnd/ConversationContext.swift", "Attnd/CountdownText.swift", "Attnd/DayRoute.swift",
+         "Attnd/DisplayLogic.swift", "Attnd/DuoFeatures.swift", "Attnd/EventSearch.swift", "Attnd/Glance.swift",
+         "Attnd/LiveActivityModel.swift", "Attnd/LiveAssist.swift", "Attnd/LiveFollowLogic.swift",
+         "Attnd/LogCatalogue.generated.swift", "Attnd/LogModel.swift", "Attnd/Models.swift", "Attnd/MySchedule.swift",
+         "Attnd/PlanDock.swift", "Attnd/PlanEditing.swift", "Attnd/PlanProposal.swift", "Attnd/PlanRequest.swift",
+         "Attnd/PlanShare.swift", "Attnd/Planner.swift", "Attnd/ScreenLayout.swift", "Attnd/TabLayout.swift",
+         "Attnd/ThemeContrast.swift", "Attnd/WhyNot.swift"]
+pattern = '^[ \t]*(?:@\w+[ \t]+)*import[ \t]+(?:(?:struct|class|enum|protocol|func|typealias|var|let)[ \t]+)?(SwiftUI|UIKit|MapKit|CoreLocation|ActivityKit|AppIntents|FoundationModels|MetricKit|Security|CryptoKit|Network|os|Observation|DeviceCheck|WebKit|VisionKit|Vision|ImageIO|UserNotifications|CoreSpotlight|CoreImage|UniformTypeIdentifiers|WidgetKit)\b'
+code_only = true
+message = "a pure-logic file imports {value}"
+[rule.allow]
+"Attnd/LiveActivityModel.swift" = "imports ActivityKit only for ActivityAttributes; the harness strips it and adds a stand-in"
+
+[[rule]]
+id = "network-in-api-client"
+area = "layering"
+severity = "warn"
+matcher = "pattern"
+description = "Only the API client talks to the network: no URLSession outside Attnd/APIClient.swift."
+doc = "docs/api-notes.md"
+hint = "Add the request to APIClient (auth, attestation, retries, logging and the request id live there) and call that."
+paths = ["Attnd/**/*.swift", "AttndWidgets/**/*.swift"]
+pattern = '\bURLSession\s*(?:\.shared\b|\()'
+code_only = true
+message = "{match} outside the API client"
+[rule.allow]
+"Attnd/APIClient.swift" = "the API client"
+
+[[rule]]
+id = "storage-through-stores"
+area = "layering"
+severity = "warn"
+matcher = "pattern"
+description = "UserDefaults and the Keychain only through the storage layer (AppState, PlanStore, KeychainHelper)."
+doc = "docs/storage.md"
+hint = "Read and write through AppState / PlanStore / KeychainHelper and list the key in docs/storage.md."
+paths = ["Attnd/**/*.swift", "AttndWidgets/**/*.swift"]
+pattern = '\bUserDefaults\b|\bSecItem\w+\s*\(|\bkSec\w+'
+code_only = true
+once_per_file = true
+message = "{match} outside the storage layer"
+[rule.allow]
+"Attnd/AppState.swift" = "the storage layer: preferences"
+"Attnd/PlanStore.swift" = "the storage layer: per-event plan data"
+"Attnd/KeychainHelper.swift" = "the storage layer: the Keychain"
+
+# --- conventions -----------------------------------------------------------------------------------------------------
+
+[[rule]]
+id = "no-print"
+area = "conventions"
+severity = "warn"
+matcher = "pattern"
+description = "No print / debugPrint / NSLog: log through AppLog with a catalogue event."
+doc = "docs/logging.md"
+hint = "AppLog.<level>(.<event>, \"…\", [fields]) (add the event in attnd-web's catalogue if it is new)."
+paths = ["Attnd/**/*.swift", "AttndWidgets/**/*.swift"]
+pattern = '(?<![\w.])(?:print|debugPrint|NSLog)\s*\('
+code_only = true
+
+[[rule]]
+id = "no-silent-catch"
+area = "conventions"
+severity = "warn"
+matcher = "silent_catch"
+description = "Every catch logs (AppLog), rethrows, catches a named outcome (`catch is CancellationError`, `catch APIError.notFound`) or says `// Not logged: <why>`."
+doc = "docs/logging.md"
+hint = "AppLog.caught(error, .<category>, \"where\") (level: .warning when expected), throw, or `// Not logged: <why>` in the block."
+paths = ["Attnd/**/*.swift", "AttndWidgets/**/*.swift"]
+exclude = ["**/*.generated.swift"]
+clause_ok = '^(?!let\b|var\b)\S'
+[rule.allow]   # moved from LogCatalogueTests.testNoSilentCatches' allowlist (file::text in the block)
+"Attnd/APIClient.swift::return .failed(" = "postDiagnostics: an upload never logs itself (its failure would be uploaded again)"
+"Attnd/Diagnostics.swift::self.handle = nil" = "LogStore.append: the log's own file write can't log into itself"
+
+[[rule]]
+id = "event-time-zone"
+area = "conventions"
+severity = "warn"
+matcher = "pattern"
+description = "Times are shown in the event's time zone, never the device's: no TimeZone.current / Calendar.current outside the allow-list."
+doc = "docs/api-notes.md"
+hint = "Use the event's zone (EventTimeFormat / the bundle's timezone); if the device's zone is really meant, allow-list the file with why."
+paths = ["Attnd/**/*.swift", "AttndWidgets/**/*.swift"]
+pattern = '\b(?:TimeZone|Calendar)\.(?:current|autoupdatingCurrent)\b'
+code_only = true
+
+# --- data / api ------------------------------------------------------------------------------------------------------
+
+[[rule]]
+id = "lenient-decoding"
+area = "api"
+severity = "warn"
+matcher = "pattern"
+description = "API models decode leniently (the `lenient` / `lossyArray` helpers in Models.swift): no `try c.decode(` of a required key, so a missing or mistyped field never fails the bundle."
+doc = "docs/api-notes.md"
+hint = "c.lenient(T.self, .key) ?? default, or c.lossyArray(T.self, .key); a value the element can't live without: decode leniently and drop the element (lossyArray)."
+paths = ["Attnd/Models.swift", "Attnd/ScreenLayout.swift", "Attnd/TabLayout.swift", "Attnd/ThemeColors.swift",
+         "Attnd/Component.swift"]
+pattern = '\btry\s+\w+\.decode\s*\(\s*[\w.\[\]]+\.self\s*,\s*forKey:\s*\.(\w+)'
+code_only = true
+message = "required key `{value}`: {match}"
+
+# --- components: one renderer ----------------------------------------------------------------------------------------
+
+[[rule]]
+id = "one-renderer"
+area = "components"
+severity = "warn"
+matcher = "pattern"
+description = "Screen sections and assistant blocks are drawn by the one renderer (ScreenComponentView in ScreenLayoutViews.swift, ComponentView / AssistantBlockView in AssistantBlockView.swift): no other view switches over section or block types."
+doc = "../Attnd-Web/docs/shared/screens.md#5-the-one-renderer-and-the-screens-drawn-from-layouts"
+hint = "Draw the section with ScreenComponentView(component) / ComponentView; add a new type's drawing there, once."
+paths = ["Attnd/**/*.swift"]
+pattern = '\bswitch\s+(?:section|component)\.type\b|\bswitch\s+block\s*\{'
+code_only = true
+file_unless = '\A(?![\s\S]*^import SwiftUI)'
+message = "a view dispatches on types itself: {match}"
+[rule.allow]
+"Attnd/ScreenLayoutViews.swift" = "ScreenComponentView: the renderer for screen sections"
+"Attnd/AssistantBlockView.swift" = "AssistantBlockView / ComponentView: the renderer for chat blocks"
+
+# --- docs ------------------------------------------------------------------------------------------------------------
+
+[[rule]]
+id = "docs-check"
+area = "conventions"
+severity = "warn"
+matcher = "docs_check"
+description = "scripts/docs/check.py passes: front matter, owners, links, docs/files.md lists every Swift file."
+doc = "docs/README.md"
+hint = "python3 scripts/docs/check.py --write, then fix what it reports (a new file goes into docs/files.md)."
+trigger = ["**"]

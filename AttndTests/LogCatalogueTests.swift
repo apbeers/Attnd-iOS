@@ -4,8 +4,9 @@
 // Logging v2 (API-032, attnd-web docs/shared/logging.md): the generated catalogue against its JSON
 // (AttndTests/Resources/log_catalogue.json, copied by attnd-web scripts/logging/gen.py), the record
 // envelope, the production error upload's breadcrumbs and budget, the monthly anon_id, redaction
-// keys, and two lints over the app's sources: no silent `catch`, and every call site with literal
-// fields gives its event's required fields. Pure: runs in Xcode and in scripts/linux_harness.sh.
+// keys, and a lint over the app's sources: every call site with literal fields gives its event's
+// required fields. "No silent catch" is the architecture check's `no-silent-catch` rule (docs/arch.toml).
+// Pure: runs in Xcode and in scripts/linux_harness.sh.
 
 import XCTest
 @testable import Attnd
@@ -273,28 +274,6 @@ final class LogCatalogueTests: XCTestCase {
 
     // MARK: - Lints over the app's sources
 
-    /// A `catch` that neither logs nor rethrows, outside these (file, text in the block) pairs.
-    private static let silentCatchAllowlist: [(file: String, snippet: String, reason: String)] = [
-        ("APIClient.swift", "return .failed(", "postDiagnostics: an upload never logs itself (its failure would be uploaded again)"),
-        ("Diagnostics.swift", "self.handle = nil", "LogStore.append: the log's own file write can't log into itself"),
-    ]
-
-    func testNoSilentCatches() throws {
-        var silent: [String] = []
-        for (name, text) in try appSources() {
-            let code = SwiftSource.strippingComments(text)
-            for block in SwiftSource.catchBlocks(code) {
-                let clause = block.clause.trimmingCharacters(in: .whitespaces)
-                // `catch is CancellationError`, `catch APIError.notFound`: an expected, named outcome.
-                let named = !clause.isEmpty && !clause.hasPrefix("let ") && !clause.hasPrefix("var ")
-                if named || block.body.contains("AppLog.") || block.body.contains("throw") { continue }
-                if Self.silentCatchAllowlist.contains(where: { $0.file == name && block.body.contains($0.snippet) }) { continue }
-                silent.append("\(name):\(block.line) catch \(clause)")
-            }
-        }
-        XCTAssertEqual(silent, [], "Log these with AppLog.caught (level: .warning when expected), or allowlist them with a reason")
-    }
-
     /// Call sites whose fields can't satisfy the catalogue yet (reported to attnd-web).
     private static let requiredFieldsAllowlist: Set<String> = [
     ]
@@ -326,7 +305,6 @@ final class LogCatalogueTests: XCTestCase {
 // MARK: - A small Swift source reader for the lints
 
 enum SwiftSource {
-    struct CatchBlock { var line: Int; var clause: String; var body: String }
     struct LogCall { var line: Int; var text: String; var event: LogEvent?; var literalKeys: Set<String> }
 
     /// The text without `//` and `/* */` comments (string literals kept).
@@ -407,26 +385,6 @@ enum SwiftSource {
 
     private static func line(of index: Int, in chars: [Character]) -> Int {
         chars[..<index].reduce(1) { $1 == "\n" ? $0 + 1 : $0 }
-    }
-
-    static func catchBlocks(_ code: String) -> [CatchBlock] {
-        let chars = Array(code)
-        var blocks: [CatchBlock] = []
-        var i = 0
-        while i + 5 <= chars.count {
-            let isWord = String(chars[i..<i + 5]) == "catch"
-                && (i == 0 || !(chars[i - 1].isLetter || chars[i - 1].isNumber || chars[i - 1] == "_" || chars[i - 1] == "."))
-                && (i + 5 == chars.count || !(chars[i + 5].isLetter || chars[i + 5].isNumber || chars[i + 5] == "_"))
-            guard isWord else { i += 1; continue }
-            var j = i + 5
-            while j < chars.count, chars[j] != "{", chars[j] != "\n" { j += 1 }
-            guard j < chars.count, chars[j] == "{" else { i += 5; continue }
-            let end = matching(chars, from: j)
-            blocks.append(CatchBlock(line: line(of: i, in: chars), clause: String(chars[(i + 5)..<j]),
-                                     body: String(chars[j..<min(end, chars.count)])))
-            i = j + 1
-        }
-        return blocks
     }
 
     /// `AppLog.<level>(…)` / `AppLog.log(…)` calls with their event and the literal keys in them

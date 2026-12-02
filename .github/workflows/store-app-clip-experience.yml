@@ -1,4 +1,4 @@
-# The App Clip's ADVANCED experience for the join links (https://attnd.app/join/, prefix covers every event
+# The App Clip's ADVANCED experience for the join links (https://attnd.app/join, prefix covers every event
 # code): lists the clip's default and advanced experiences (and the App Store versions), then creates the
 # advanced experience when none exists for that URL (header image and subtitle from store/en-US/app_clip_*).
 # Idempotent: an existing one is reported and left as is. Manual only: Actions → "App Clip experience" →

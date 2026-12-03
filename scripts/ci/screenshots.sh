@@ -443,6 +443,14 @@ PY
     pid=$!
     sleep "${seconds%.*}"
     kill -INT "$pid" 2>/dev/null || true
+    # recordVideo can hang after SIGINT (a run once sat here 30 min): wait up to 15 s, then kill it.
+    local tries=0
+    while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 15 ]; do sleep 1; tries=$((tries + 1)); done
+    if kill -0 "$pid" 2>/dev/null; then
+      echo "::warning::story $track/$step: the screen recording didn't stop; killed (no .mov)"
+      kill -9 "$pid" 2>/dev/null || true
+      rm -f "${file%.png}.mov"
+    fi
     wait "$pid" 2>/dev/null || true
     # The same screen in dark mode (<step>.dark.png; the page shows it under prefers-color-scheme: dark).
     if [ "${STORY_DARK:-1}" = 1 ]; then

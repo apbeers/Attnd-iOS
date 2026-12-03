@@ -698,6 +698,7 @@ final class AppState {
             }
             Task {
                 try? await Task.sleep(for: .seconds(3))
+                StoryElements.shared.write()  // its element boxes (launch.scan, launch.nearby), as for the other screens
                 ScreenshotMode.writeMarker("ready \(screenshot.screen.rawValue) \(Self.keyWindowSize)")
             }
             return

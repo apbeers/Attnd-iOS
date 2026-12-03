@@ -254,6 +254,9 @@ struct ContentView: View {
         // button (My plan with the on-device model, else search) is on every tab (the Map tab
         // places it in its own trailing column, MapTab) and Options a toolbar item on the
         // Updates tab's root screen (else the first tab's).
+        // graph: element tabs
+        // graph: reads display.tabs, display.default_tab
+        // graph: navigates home, map, locations, schedule, updates
         TabView(selection: tabSelection) {
             ForEach(appState.tabs) { tab in
                 Tab(appState.title(of: tab), systemImage: tab.systemImage, value: tab) {

@@ -50,6 +50,9 @@ struct LaunchScreen: View {
                             } label: {
                                 EventRow(result: result)
                                     .contentShape(Rectangle())
+                                    // graph: reads nearby:results[].event.name, nearby:results[].event.start_time, nearby:results[].distance_miles
+                                    // graph: navigates home
+                                    .storyElement("launch.nearby", when: result.id == nearbyResults.first?.id)
                             }
                             .buttonStyle(.plain)
                         }
@@ -95,6 +98,9 @@ struct LaunchScreen: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { showScanner = true } label: {
                         Label("Scan QR Code", systemImage: "qrcode.viewfinder")
+                            // graph: reads lookup:event.event_code, lookup:event.name
+                            // graph: navigates home
+                            .storyElement("launch.scan")
                     }
                 }
                 ToolbarItem(placement: .pinnedTrailing) {

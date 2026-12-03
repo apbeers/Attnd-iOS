@@ -24,6 +24,7 @@ struct LiveActivityScreenshotView: View {
                     LockScreenActivityView(context: activity)
                         .frame(maxWidth: 420)
                         .background(.regularMaterial, in: .rect(cornerRadius: 24))
+                        // graph: reads live_activity.follows, live_activity.location_id, live_activity.stale_text, schedule[].name, schedule[].start_time, locations[].name
                         .storyElement("live.activity")
                         .padding(.horizontal, 16)
                         .padding(.top, 44)
@@ -118,15 +119,21 @@ extension View {
     /// "See it work": reports this view's frame for the story's highlight boxes (`StoryElements`);
     /// nothing outside screenshot mode.
     func storyElement(_ id: String) -> some View {
-        modifier(StoryElementModifier(id: id))
+        modifier(StoryElementModifier(id: id, active: true))
+    }
+
+    /// The same for one view of many that share an id (a list's first row): only where `when` is true.
+    func storyElement(_ id: String, when active: Bool) -> some View {
+        modifier(StoryElementModifier(id: id, active: active))
     }
 }
 
 private struct StoryElementModifier: ViewModifier {
     let id: String
+    let active: Bool
 
     func body(content: Content) -> some View {
-        if ScreenshotMode.isActive {
+        if active, ScreenshotMode.isActive {
             content.onGeometryChange(for: CGRect.self) { proxy in
                 proxy.frame(in: .global)
             } action: { frame in

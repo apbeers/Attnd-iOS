@@ -39,6 +39,8 @@ struct NotificationsView: View {
                     ForEach(appState.notifications) { notification in
                         NotificationRow(notification: notification, timeZone: appState.timeZone)
                             .listRowBackground(rowBackground(notification))
+                            // graph: reads notifications[].title, notifications[].body, notifications[].send_time, notifications[].priority
+                            .storyElement("updates.row", when: notification.id == appState.notifications.first?.id)
                     }
                 } else {
                     // API-027 `updates_tab`: the organizer's sections (urgent first, pinned, latest,
@@ -59,6 +61,8 @@ struct NotificationsView: View {
                                 ForEach(group.ids.compactMap { byId[$0] }) { notification in
                                     NotificationRow(notification: notification, timeZone: appState.timeZone)
                                         .listRowBackground(rowBackground(notification))
+                                        // graph: reads notifications[].title, notifications[].body, notifications[].send_time, notifications[].priority
+                                        .storyElement("updates.row", when: notification.id == groups.first?.ids.first)
                                 }
                             }
                         }

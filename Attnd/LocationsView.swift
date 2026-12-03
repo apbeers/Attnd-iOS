@@ -136,25 +136,30 @@ struct LocationsView: View {
                 selection: $selectedCategory,
                 heartedOnly: $heartedOnly
             )
+            // graph: reads categories, locations[].category
+            .storyElement("locations.categories")
             .listRowInsets(EdgeInsets())
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
             // API-027: the organizer's featured places first.
             let featured = (appState.placesTabLayout?.featured ?? []).compactMap { id in locations.first { $0.id == id } }
+            let groups = style == .grouped ? LocationGrouping.byCategory(locations, categoryOrder: appState.categories) : []
+            // The top row (screenshot mode reports its frame as `locations.row`).
+            let top = (!featured.isEmpty && searchText.isEmpty ? featured.first : groups.first?.locations.first ?? locations.first)?.id
             if !featured.isEmpty, searchText.isEmpty {
                 Section(appState.placesTabLayout?.featuredTitle ?? "Featured") {
-                    rows(featured, now: now)
+                    rows(featured, now: now, top: top)
                 }
             }
             switch style {
             case .grouped:
-                ForEach(LocationGrouping.byCategory(locations, categoryOrder: appState.categories)) { section in
+                ForEach(groups) { section in
                     Section(section.title) {
-                        rows(section.locations, now: now)
+                        rows(section.locations, now: now, top: top)
                     }
                 }
             case .list, .cards:
-                rows(locations, now: now)
+                rows(locations, now: now, top: top)
             }
         }
         .modifier(LocationsListStyle(isCards: style == .cards))
@@ -178,7 +183,7 @@ struct LocationsView: View {
     }
 
     @ViewBuilder
-    private func rows(_ locations: [Location], now: Date) -> some View {
+    private func rows(_ locations: [Location], now: Date, top: Int?) -> some View {
         let isCards = style == .cards
         ForEach(locations) { location in
             let events = PlaceEvents.make(locationId: location.id, schedule: appState.schedule, now: now)
@@ -200,6 +205,9 @@ struct LocationsView: View {
                         .padding(.leading, !isCards && display.showLocationImages ? 76 : 0)
                     }
                 }
+                // graph: reads locations[].name, locations[].category, locations[].image_url, schedule[].location_id
+                // graph: navigates location
+                .storyElement("locations.row", when: location.id == top)
             }
             .listRowSeparator(isCards || isExpanded ? .hidden : .automatic)
             .locationPeek(location, now: now) { selection = location }
@@ -797,6 +805,8 @@ struct LocationDetailView: View {
                         .overlay(alignment: .bottomTrailing) {
                             PhotoCreditLine(credit: location.imageCredit, attributionURL: location.imageAttributionUrl)
                         }
+                        // graph: reads locations[].image_url, locations[].image_credit, locations[].image_attribution_url
+                        .storyElement("location.image")
                 }
 
                 if let columns {
@@ -832,6 +842,7 @@ struct LocationDetailView: View {
                     Divider()
                 }
                 self.section(section, now: now)
+                    .storyElement("location.\(section.type)")
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)

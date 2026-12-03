@@ -208,6 +208,9 @@ struct ScheduleView: View {
                         }
                     }
                     .scheduleItemPeek(item, now: now) { open(item) }
+                    // graph: reads schedule[].name, schedule[].start_time, schedule[].end_time, schedule[].location_name, schedule[].tags
+                    // graph: navigates item
+                    .storyElement("schedule.row", when: item.id == sections.first?.items.first?.id)
                     // Drag between panes (iPhone Duo unfolded): onto the map, My schedule or the plan.
                     .draggable(DragPayload.item(item.id).string)
                     .id(item.id)
@@ -599,6 +602,8 @@ private struct MyScheduleSection: View {
                     ForEach(rows) { row in
                         rowView(row, bundle)
                             .opacity(row.ended ? 0.5 : 1)
+                            // graph: reads schedule[].name, schedule[].start_time, schedule[].end_time, schedule[].location_name, locations[].name
+                            .storyElement("schedule.mine", when: row.id == rows.first?.id)
                     }
                 } header: {
                     HStack {

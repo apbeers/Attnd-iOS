@@ -5,6 +5,9 @@
 # Input story: the "See it work" story captures instead (attnd-web docs/web/see-it-work-story.md): the
 # story states from attnd-web develop's home/story/apps.json on the 6.3" iPhone → artifact "story-ios";
 # NEVER uploads to App Store Connect (the upload job is skipped).
+# Input screens: the platform graph's screens instead (attnd-web docs/system/platform-graph.md → Screens): every main
+# screen in attnd-web develop's platform_admin/screens.json on the 6.3" iPhone, light only, with its element boxes →
+# artifact "screens-ios" (90 days; attnd-web's deploy uses the newest successful one); NEVER uploads.
 # Nothing goes live until the version is submitted (merging to main; ios.yml keeps these screenshots).
 #   capture (Mac)    build once, capture every screen, compose; artifact "store-screenshots"
 #   upload  (Linux)  asc.py screenshots (processing is waited for here, not on the Mac)
@@ -21,10 +24,14 @@ on:
         description: See it work story captures instead (artifact story-ios; never uploads to App Store Connect)
         type: boolean
         default: false
+      screens:
+        description: Platform graph screens instead (every main screen + element boxes, artifact screens-ios; never uploads)
+        type: boolean
+        default: false
 
 # One screenshot update at a time; never cancel one halfway through replacing screenshots.
 concurrency:
-  group: ${{ inputs.story && 'story-ios' || 'asc-screenshots' }}
+  group: ${{ inputs.screens && 'screens-ios' || (inputs.story && 'story-ios' || 'asc-screenshots') }}
   cancel-in-progress: false
 
 permissions:
@@ -46,14 +53,14 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/shots"
           "$RUNNER_TEMP/shots/bin/pip" install --quiet --disable-pip-version-check Pillow
       - name: Story plan (attnd-web develop)
-        if: inputs.story
+        if: inputs.story && !inputs.screens
         run: |
           mkdir -p build
           curl -fsSL --retry 3 -o build/story-apps.json \
             https://raw.githubusercontent.com/apbeers/Attnd-Web/develop/home/story/apps.json
           python3 -c 'import json; print(len(json.load(open("build/story-apps.json"))["ios"]), "story captures")'
       - name: Story captures (6.3" iPhone, dev server, event DEMO)
-        if: inputs.story
+        if: inputs.story && !inputs.screens
         env:
           ATTND_API_KEY: ${{ secrets.ATTND_API_KEY }}
           ATTND_SERVER: ${{ vars.SCREENSHOT_SERVER || 'dev.attnd.app' }}
@@ -61,15 +68,55 @@ jobs:
           STORY_PLAN: build/story-apps.json
         run: bash scripts/ci/screenshots.sh
       - name: Keep the story captures
-        if: always() && inputs.story
+        if: always() && inputs.story && !inputs.screens
         uses: actions/upload-artifact@v7
         with:
           name: story-ios
           path: build/story
           if-no-files-found: error
           retention-days: 30
+      - name: Platform graph screens plan (attnd-web develop)
+        if: inputs.screens
+        run: |
+          mkdir -p build
+          curl -fsSL --retry 3 -o build/screens.json \
+            https://raw.githubusercontent.com/apbeers/Attnd-Web/develop/platform_admin/screens.json
+          python3 - build/screens.json build/screens-plan.json ios <<'PY'
+          import json, sys
+          src, out, app = sys.argv[1:]
+          plan = [{'track': 'screens', 'step': p['id'], 'seconds': 3, **p[app]}
+                  for p in json.load(open(src))['pages'] if p.get(app)]
+          json.dump({app: plan}, open(out, 'w'), indent=1)
+          print(len(plan), 'screens:', ' '.join(e['step'] for e in plan))
+          PY
+      - name: Platform graph screens (6.3" iPhone, dev server, event DEMO)
+        if: inputs.screens
+        env:
+          ATTND_API_KEY: ${{ secrets.ATTND_API_KEY }}
+          ATTND_SERVER: ${{ vars.SCREENSHOT_SERVER || 'dev.attnd.app' }}
+          SCREENSHOT_DEVICES: iphone-63
+          STORY_PLAN: build/screens-plan.json
+          STORY_OUT: build/screens/ios
+          STORY_DARK: '0'
+          STORY_VIDEO: '0'
+        run: |
+          bash scripts/ci/screenshots.sh
+          python3 - build/screens/ios <<'PY'
+          import datetime, json, os, sys
+          info = {'app': 'ios', 'sha': os.environ['GITHUB_SHA'], 'run': os.environ['GITHUB_RUN_ID'],
+                  'captured': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')}
+          json.dump(info, open(os.path.join(sys.argv[1], 'capture.json'), 'w'), indent=1)
+          PY
+      - name: Keep the platform graph screens
+        if: always() && inputs.screens
+        uses: actions/upload-artifact@v7
+        with:
+          name: screens-ios
+          path: build/screens/ios
+          if-no-files-found: error
+          retention-days: 90
       - name: Capture (simulators, dev server, event DEMO)
-        if: ${{ !inputs.story }}
+        if: ${{ !inputs.story && !inputs.screens }}
         env:
           # Static key: only valid on the dev server, which has the always-live DEMO event.
           ATTND_API_KEY: ${{ secrets.ATTND_API_KEY }}
@@ -79,10 +126,10 @@ jobs:
           LIVE_ACTIVITY_SHOT: ${{ vars.LIVE_ACTIVITY_SHOT || 'auto' }}
         run: bash scripts/ci/screenshots.sh
       - name: Compose store frames
-        if: ${{ !inputs.story }}
+        if: ${{ !inputs.story && !inputs.screens }}
         run: '"$RUNNER_TEMP/shots/bin/python" scripts/ci/compose_screenshots.py'
       - name: Keep screenshots
-        if: always() && !inputs.story
+        if: always() && !inputs.story && !inputs.screens
         uses: actions/upload-artifact@v7
         with:
           name: store-screenshots
@@ -99,7 +146,7 @@ jobs:
   upload:
     name: Upload screenshots to App Store Connect
     needs: screenshots
-    if: github.event_name == 'push' || (inputs.upload && !inputs.story)
+    if: github.event_name == 'push' || (inputs.upload && !inputs.story && !inputs.screens)
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     environment: ${{ github.ref == 'refs/heads/main' && 'production' || 'dev' }}

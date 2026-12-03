@@ -183,6 +183,8 @@ struct MapView: View {
             }
         }
         .mapStyle(.standard)
+        // graph: reads locations[].latitude, locations[].longitude, locations[].name, schedule[].location_id, schedule[].start_time
+        .storyElement("map.map")
         // Edge to edge (batch 7): up under the status bar / camera, and to the fold or the pane's
         // edge on an unfolded Duo; the overlays below keep to the safe area.
         .ignoresSafeArea(.container, edges: [.top, .horizontal])
@@ -349,6 +351,8 @@ struct MapView: View {
                                 appState.mapNavigation.open(location.id)
                             }
                             .frame(maxWidth: 480)
+                            // graph: reads locations[].name, locations[].category, locations[].image_url
+                            // graph: navigates location
                             .storyElement("map.card")
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
@@ -385,6 +389,8 @@ struct MapView: View {
                         appState.mapNavigation.open(location.id)
                     }
                     .frame(maxWidth: 480)
+                    // graph: reads locations[].name, locations[].category, locations[].image_url
+                    // graph: navigates location
                     .storyElement("map.card")
                     .padding(.horizontal)
                     .padding(.bottom, 8)

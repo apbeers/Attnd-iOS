@@ -557,6 +557,8 @@ private struct ProposalCard: View {
             .buttonStyle(.bordered)
         }
         .blockCardBackground()
+        // graph: reads schedule[].name, schedule[].start_time, locations[].name
+        .storyElement("assistant.proposal")
     }
 }
 
@@ -576,6 +578,7 @@ private struct ChatTurnView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 9)
                         .background(Color.accentColor.opacity(0.18), in: .rect(cornerRadius: 18))
+                        .storyElement("assistant.question")
                 }
             }
             if let status = turn.status, !turn.streaming {
@@ -586,6 +589,9 @@ private struct ChatTurnView: View {
             ForEach(Array(turn.blocks.enumerated()), id: \.offset) { index, block in
                 if !(hidesChips && block.isChips) {
                     AssistantBlockView(block: block, turn: turn, index: index)
+                        // graph: renders ios:screen:AssistantBlockView
+                        // graph: reads schedule[].name, schedule[].start_time, locations[].name, plan_suggestions[].text
+                        .storyElement("assistant.answer", when: index == 0)
                 }
             }
         }
@@ -634,6 +640,7 @@ struct AssistantInputBar: View {
         .padding(.vertical, 6)
         // The input bar floats over the content: the controls layer, so Liquid Glass.
         .glassEffect(.regular.interactive(), in: .capsule)
+        .storyElement("assistant.input")
     }
 }
 

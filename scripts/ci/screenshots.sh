@@ -47,6 +47,8 @@
 #   .elements.json, .mov. `live` is the app's drawing of the Lock Screen (live-activity-preview); `walk` and
 #   `launch` grant location and put the simulator ~250 m from the place (STORY_WALK_FROM, default the DEMO's Info
 #   Booth: the route / the events nearby); `clip` is skipped (a simulator can't show an App Clip card).
+#   STORY_OUT (default build/story/ios) and STORY_VIDEO=0 (no recordings): the platform graph's screens
+#   (store-screenshots.yml with screens: true; attnd-web docs/system/platform-graph.md → Screens) use the same mode.
 # Env: ATTND_API_KEY (required: static key for the dev server)
 #      ATTND_SERVER (default dev.attnd.app; the static key only works there)
 #      SCREENSHOT_DEVICES (default "iphone-69 iphone-63 iphone-duo")
@@ -399,7 +401,7 @@ story_time() {  # "13:05" -> "1:05" (the status bar's 12-hour clock)
 }
 
 story_capture() {  # udid
-  local udid=$1 dest=build/story/ios n=0 track step screen clock opens location seconds app_screen file pid
+  local udid=$1 dest=${STORY_OUT:-build/story/ios} n=0 track step screen clock opens location seconds app_screen file pid
   rm -rf "$dest" && mkdir -p "$dest"
   python3 - "$STORY_PLAN" > build/story-plan.tsv <<'PY'
 import json, sys
@@ -438,20 +440,23 @@ PY
     if [ -n "$container" ] && [ -f "$container/Documents/attnd-story-elements.json" ]; then
       cp "$container/Documents/attnd-story-elements.json" "${file%.png}.elements.json"
     fi
-    # A short recording of the screen as it is (animations, the map's walk pulse) for the clips.
-    xcrun simctl io "$udid" recordVideo --codec=h264 --force "${file%.png}.mov" < /dev/null > /dev/null 2>&1 &
-    pid=$!
-    sleep "${seconds%.*}"
-    kill -INT "$pid" 2>/dev/null || true
-    # recordVideo can hang after SIGINT (a run once sat here 30 min): wait up to 15 s, then kill it.
-    local tries=0
-    while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 15 ]; do sleep 1; tries=$((tries + 1)); done
-    if kill -0 "$pid" 2>/dev/null; then
-      echo "::warning::story $track/$step: the screen recording didn't stop; killed (no .mov)"
-      kill -9 "$pid" 2>/dev/null || true
-      rm -f "${file%.png}.mov"
+    # A short recording of the screen as it is (animations, the map's walk pulse) for the clips (STORY_VIDEO=0:
+    # none, the platform graph's screens).
+    if [ "${STORY_VIDEO:-1}" = 1 ]; then
+      xcrun simctl io "$udid" recordVideo --codec=h264 --force "${file%.png}.mov" < /dev/null > /dev/null 2>&1 &
+      pid=$!
+      sleep "${seconds%.*}"
+      kill -INT "$pid" 2>/dev/null || true
+      # recordVideo can hang after SIGINT (a run once sat here 30 min): wait up to 15 s, then kill it.
+      local tries=0
+      while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 15 ]; do sleep 1; tries=$((tries + 1)); done
+      if kill -0 "$pid" 2>/dev/null; then
+        echo "::warning::story $track/$step: the screen recording didn't stop; killed (no .mov)"
+        kill -9 "$pid" 2>/dev/null || true
+        rm -f "${file%.png}.mov"
+      fi
+      wait "$pid" 2>/dev/null || true
     fi
-    wait "$pid" 2>/dev/null || true
     # The same screen in dark mode (<step>.dark.png; the page shows it under prefers-color-scheme: dark).
     if [ "${STORY_DARK:-1}" = 1 ]; then
       xcrun simctl ui "$udid" appearance dark
@@ -480,7 +485,7 @@ if [ -n "${STORY_PLAN:-}" ]; then
   story_capture "$udid" || status=$?
   xcrun simctl terminate "$udid" "$bundle_id" 2>/dev/null || true
   finish "$udid"
-  find build/story -type f | sort
+  find "${STORY_OUT:-build/story/ios}" -type f | sort
   exit "$status"
 fi
 

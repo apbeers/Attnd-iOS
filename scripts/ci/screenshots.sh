@@ -426,6 +426,7 @@ PY
     if ! launch_screen "$udid" "$app_screen"; then
       echo "::warning::story $track/$step: not captured"; continue
     fi
+    [ "$clock" != - ] && xcrun simctl status_bar "$udid" override --time "$(story_time "$clock")" > /dev/null
     sleep 1
     snap "$udid" "$file"
     local container

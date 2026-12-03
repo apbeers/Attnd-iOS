@@ -753,7 +753,7 @@ final class AppState {
         case .liveActivity:
             guard await LiveFollowController.shared.startForScreenshot() else { return "no live activity" }
         case .liveActivityPreview, .wrap:
-            guard let content = await LiveFollowController.shared.screenshotContent() else { return "no live activity content" }
+            guard let content = await LiveFollowController.shared.screenshotContent(summary: screen == .wrap) else { return "no live activity content" }
             screenshotActivity = content
         case .walk:
             // The story's walk: the Map tab on the place, its card and route (the position comes

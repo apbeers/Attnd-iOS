@@ -169,9 +169,12 @@ final class LiveFollowController {
     /// event and the screenshot's in-memory My schedule, followed "now" (no 3 h lead), without an
     /// urgent block or the event's theme (screenshots use the brand colours). nil when there is
     /// nothing to follow.
-    func screenshotContent(now: Date = .now) async -> LiveActivityViewContext? {
+    /// `summary` (the story's `wrap`): the day picked half an hour earlier (Android `LiveFollow.endedToday`), its
+    /// state now: the end-of-day summary, "That's a wrap for today".
+    func screenshotContent(now: Date = .now, summary: Bool = false) async -> LiveActivityViewContext? {
         guard ScreenshotMode.isActive, let appState, let bundle = appState.currentBundle else { return nil }
         let event = bundle.event
+        let dayAt = summary ? now.addingTimeInterval(-30 * 60) : now
         let inputs = LiveFollowInputs(
             bundle: bundle,
             personal: appState.personal,
@@ -179,13 +182,13 @@ final class LiveFollowController {
             plan: appState.planner.plan,
             hasPlan: appState.planner.hasPlan,
             user: nil,
-            forcedDayStart: EventTimeFormat.calendar(in: event.timeZone).startOfDay(for: now),
+            forcedDayStart: EventTimeFormat.calendar(in: event.timeZone).startOfDay(for: dayAt),
             enabled: true,
-            now: now
+            now: dayAt
         )
         let computed = await inputs.compute()
         guard let day = computed.day else { return nil }
-        var state = computed.stateNow ?? inputs.state(at: now, for: day)
+        var state = summary ? inputs.state(at: now, for: day) : (computed.stateNow ?? inputs.state(at: now, for: day))
         state.urgent = nil
         let attributes = EventActivityAttributes(
             eventId: event.id,

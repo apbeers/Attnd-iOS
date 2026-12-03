@@ -689,6 +689,19 @@ final class AppState {
             }
             return
         }
+        if screenshot.screen == .launch {
+            // The story's join step: the launch screen, whatever was joined before (in memory only;
+            // nothing saved is changed and no leave is sent).
+            if currentEvent != nil {
+                currentEvent = nil
+                resetContent()
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                ScreenshotMode.writeMarker("ready \(screenshot.screen.rawValue) \(Self.keyWindowSize)")
+            }
+            return
+        }
         for attempt in 1...8 {
             if currentEvent == nil {
                 _ = await join(code: screenshot.eventCode)

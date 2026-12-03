@@ -649,7 +649,7 @@ struct StoryClock: Sendable, Equatable {
 /// once the scene went to the background (the simulator was locked).
 ///
 /// The "See it work" story states (attnd-web docs/web/see-it-work-story.md): `walk`, `urgent`, `wrap`,
-/// `heart` and `ask`, and a story clock (`storyClock`, `StoryClock`) that rebases the bundle in memory so
+/// `heart`, `ask` and `launch`, and a story clock (`storyClock`, `StoryClock`) that rebases the bundle in memory so
 /// the event-local time reads `-AttndStoryClock` on a day that opens at `-AttndStoryOpens`. With a clock the
 /// ready marker is joined by `Documents/attnd-story-elements.json`: the frames of the views tagged with
 /// `storyElement(_:)` in percent of the window.
@@ -686,10 +686,12 @@ struct ScreenshotMode: Sendable, Equatable {
         case heart
         /// Story: Ask Attnd over Home answering `askTurns`.
         case ask
+        /// Story: the launch screen (join by scanning, nearby or the code), no event joined.
+        case launch
 
         var tab: EventTab {
             switch self {
-            case .home, .assistant, .liveActivity, .liveActivityPreview, .urgent, .wrap, .ask: return .home
+            case .home, .assistant, .liveActivity, .liveActivityPreview, .urgent, .wrap, .ask, .launch: return .home
             case .map, .mapPane, .orientationProbe, .walk: return .map
             case .locations, .location: return .locations
             case .schedule, .heart:     return .schedule

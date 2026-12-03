@@ -43,9 +43,10 @@
 #   instead of the store screenshots, captures each "ios" entry of attnd-web's home/story/apps.json on the
 #   first device (SCREENSHOT_DEVICES, iphone-63 in the workflow): the app's story state at the story clock
 #   (-AttndStoryClock / -AttndStoryOpens, status bar at that time), its element boxes and a short screen
-#   recording -> build/story/ios/<track>/<step>.png, .elements.json, .mov. `live` is the app's drawing of the
-#   Lock Screen (live-activity-preview); `walk` grants location and puts the simulator ~250 m from the place
-#   (STORY_WALK_FROM, default the DEMO's Info Booth); `clip` is skipped (a simulator can't show an App Clip card).
+#   recording -> build/story/ios/<track>/<step>.png, .dark.png (the same screen in dark mode; STORY_DARK=0: none),
+#   .elements.json, .mov. `live` is the app's drawing of the Lock Screen (live-activity-preview); `walk` and
+#   `launch` grant location and put the simulator ~250 m from the place (STORY_WALK_FROM, default the DEMO's Info
+#   Booth: the route / the events nearby); `clip` is skipped (a simulator can't show an App Clip card).
 # Env: ATTND_API_KEY (required: static key for the dev server)
 #      ATTND_SERVER (default dev.attnd.app; the static key only works there)
 #      SCREENSHOT_DEVICES (default "iphone-69 iphone-63 iphone-duo")
@@ -417,19 +418,22 @@ PY
     [ "$clock" != - ] && extra_args+=(-AttndStoryClock "$clock")
     [ "$opens" != - ] && extra_args+=(-AttndStoryOpens "$opens")
     [ "$location" != - ] && extra_args+=(-AttndLocation "$location")
-    if [ "$screen" = walk ]; then
+    # walk: the route from here; launch: the events nearby (no permission prompt over the screen).
+    if [ "$screen" = walk ] || [ "$screen" = launch ]; then
       xcrun simctl privacy "$udid" grant location "$bundle_id" 2>/dev/null || echo "::warning::story: couldn't grant location"
       xcrun simctl location "$udid" set "${STORY_WALK_FROM:-32.74941,-97.33160}" 2>/dev/null \
         || echo "::warning::story: couldn't set the simulator's location"
     fi
     [ "$clock" != - ] && xcrun simctl status_bar "$udid" override --time "$(story_time "$clock")" > /dev/null
+    local container
+    container=$(xcrun simctl get_app_container "$udid" "$bundle_id" data 2>/dev/null || true)
+    [ -n "$container" ] && rm -f "$container/Documents/attnd-story-elements.json"  # never the last step's boxes
     if ! launch_screen "$udid" "$app_screen"; then
       echo "::warning::story $track/$step: not captured"; continue
     fi
     [ "$clock" != - ] && xcrun simctl status_bar "$udid" override --time "$(story_time "$clock")" > /dev/null
     sleep 1
     snap "$udid" "$file"
-    local container
     container=$(xcrun simctl get_app_container "$udid" "$bundle_id" data 2>/dev/null || true)
     if [ -n "$container" ] && [ -f "$container/Documents/attnd-story-elements.json" ]; then
       cp "$container/Documents/attnd-story-elements.json" "${file%.png}.elements.json"
@@ -440,6 +444,15 @@ PY
     sleep "${seconds%.*}"
     kill -INT "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
+    # The same screen in dark mode (<step>.dark.png; the page shows it under prefers-color-scheme: dark).
+    if [ "${STORY_DARK:-1}" = 1 ]; then
+      xcrun simctl ui "$udid" appearance dark
+      sleep 2
+      [ "$clock" != - ] && xcrun simctl status_bar "$udid" override --time "$(story_time "$clock")" > /dev/null
+      snap "$udid" "${file%.png}.dark.png" || echo "::warning::story $track/$step: no dark capture"
+      xcrun simctl ui "$udid" appearance light
+      sleep 1
+    fi
     n=$((n + 1))
     echo "  $file  $(png_size "$file")  clock ${clock}"
   done 3< build/story-plan.tsv

@@ -161,11 +161,12 @@ enum HexColor {
 // MARK: - Deep links / QR codes
 
 enum DeepLink {
-    /// `https://attnd.app/join/<event_code>/` → "<event_code>". Only the path is checked.
+    /// `https://attnd.app/join/<event_code>/` → "<event_code>". Only the path is checked; `join` in any case (an
+    /// all-caps QR code or a capitalised typed link: attnd-web docs/system/auth-and-links.md → Join links).
     static func eventCode(from url: URL) -> String? {
         // pathComponents for /join/FWFM2026/ → ["/", "join", "FWFM2026"]
         let parts = url.pathComponents
-        guard parts.count >= 3, parts[1] == "join", !parts[2].isEmpty else { return nil }
+        guard parts.count >= 3, parts[1].lowercased() == "join", !parts[2].isEmpty else { return nil }
         return parts[2]
     }
 
@@ -175,7 +176,7 @@ enum DeepLink {
         guard !trimmed.isEmpty else { return nil }
         if let url = URL(string: trimmed), url.scheme != nil {
             let parts = url.pathComponents.filter { $0 != "/" }
-            if let joinIndex = parts.firstIndex(of: "join"), parts.indices.contains(joinIndex + 1) {
+            if let joinIndex = parts.firstIndex(where: { $0.lowercased() == "join" }), parts.indices.contains(joinIndex + 1) {
                 return parts[joinIndex + 1]
             }
             // A shared plan's QR code (`/p/<code>/<payload>`, API-015) joins its event.
@@ -185,6 +186,15 @@ enum DeepLink {
             return nil
         }
         return trimmed
+    }
+
+    /// What the launch screen's field joins with: a pasted or typed join link (`http(s)://…`, any case) gives its code,
+    /// anything else (a code or an event's name) is looked up as typed.
+    static func eventCode(fromTyped raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        guard lower.hasPrefix("https://") || lower.hasPrefix("http://") else { return trimmed }
+        return eventCode(fromScanned: trimmed) ?? trimmed
     }
 
     /// The website's "Open in Attnd" button on iPhone (attnd-web `live_on_phone`): Safari doesn't open a Universal

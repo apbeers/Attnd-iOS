@@ -253,8 +253,8 @@ class Simulator:
             if bundle == APP_ID:
                 self.simctl('privacy', self.udid, 'grant', 'location', bundle, check=False, timeout=30)
             self.simctl('location', self.udid, 'set', '32.7539,-97.3318', check=False, timeout=30)
-        except subprocess.TimeoutExpired:  # a prompt may show; the probe's state doesn't depend on it
-            print('  (location not granted: simctl timed out)')
+        except RuntimeError as exc:  # simctl timed out: a prompt may show; the probe's state doesn't depend on it
+            print(f'  (location not set: {exc})')
 
     def container(self, bundle):
         return self.simctl('get_app_container', self.udid, bundle, 'data', check=False)

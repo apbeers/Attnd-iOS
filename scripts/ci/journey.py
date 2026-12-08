@@ -570,7 +570,11 @@ def tour(J):
             if err and 'isn\'t one of the event\'s tabs' in err:
                 raise Skip(err)
             assert not err, err
-            st, _ = same_as_bundle(J, st, facts)
+            try:
+                st, _ = same_as_bundle(J, st, facts)
+            except AssertionError:  # a web edit landed while the screen opened: the relaunch's refresh, once more
+                facts['reopened'] = True
+                st, _ = same_as_bundle(J, J.open_screen(screen), facts)
             facts['tab'] = st.get('selected_tab') or ''
             if screen == 'heart':
                 assert st['my_schedule_items'], 'My schedule is empty after the heart'

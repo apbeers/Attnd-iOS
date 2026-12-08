@@ -247,13 +247,19 @@ class Simulator:
         for b in (APP_ID, CLIP_ID):
             self.simctl('uninstall', self.udid, b, check=False)
         self.simctl('install', self.udid, self.clip if bundle == CLIP_ID else self.app)
-        # No location prompt over the screens: granted, at the test festival's venue (attnd-web journey/site.py).
+        # No location prompt over the screens: granted (the location itself is the device's: `locate`, once).
         # Not for the App Clip: `simctl privacy` hung on it (Dec 8, 2026).
         try:
             if bundle == APP_ID:
                 self.simctl('privacy', self.udid, 'grant', 'location', bundle, check=False, timeout=30)
-            self.simctl('location', self.udid, 'set', '32.7539,-97.3318', check=False, timeout=30)
         except RuntimeError as exc:  # simctl timed out: a prompt may show; the probe's state doesn't depend on it
+            print(f'  (location not granted: {exc})')
+
+    def locate(self):
+        """The simulator at the test festival's venue (attnd-web journey/site.py): device-wide, so once per run."""
+        try:
+            self.simctl('location', self.udid, 'set', '32.7539,-97.3318', check=False, timeout=30)
+        except RuntimeError as exc:  # simctl timed out (it did on Dec 8, 2026): distances may be missing, nothing else
             print(f'  (location not set: {exc})')
 
     def container(self, bundle):
@@ -307,6 +313,9 @@ class DrySimulator:
     def fresh(self, bundle):
         self.joined.pop(bundle, None)
         self.device[bundle] = None
+
+    def locate(self):
+        pass
 
     def launch(self, bundle, prefix, args=(), env=None):
         self.launches += 1
@@ -363,6 +372,7 @@ class Journey:
     def __init__(self, *, api, att, run, sim, out, dry):
         self.api, self.att, self.run, self.sim, self.out, self.dry = api, att, run, sim, out, dry
         self.prefix, self.results, self.n, self.push_refused = run['device_prefix'], [], 0, False
+        self.seqs = {}  # step → the seq of its final mark (app.ready's tells which web steps came before it)
         os.makedirs(os.path.join(out, 'screens'), exist_ok=True)
 
     @contextlib.contextmanager
@@ -375,8 +385,6 @@ class Journey:
             yield facts
         except Skip as exc:
             record.update(status='skipped', detail=str(exc))
-            if name == 'app.push.content_updated' and 'refused' in str(exc):
-                self.push_refused = True  # the console steps go straight to the relaunch refresh
         except Exception as exc:
             record.update(status='failed', detail=f'{type(exc).__name__}: {str(exc)[:600]}')
         record['seconds'] = round(time.monotonic() - started, 1)
@@ -386,9 +394,9 @@ class Journey:
         self.results.append(record)
         icon = {'passed': '✓', 'failed': '✗', 'skipped': '–'}[record['status']]
         print(f'  {icon} {name} {record["status"]} in {record["seconds"]} s {record["detail"][:300]}', flush=True)
-        self.api.mark(name, {'passed': 'done', 'failed': 'failed'}.get(record['status'], 'skipped'),
-                      {'seconds': record['seconds'], 'detail': record['detail'][:300],
-                       **{k: v for k, v in facts.items() if isinstance(v, (int, float, str, bool))}})
+        self.seqs[name] = self.api.mark(name, {'passed': 'done', 'failed': 'failed'}.get(record['status'], 'skipped'),
+                                        {'seconds': record['seconds'], 'detail': record['detail'][:300],
+                                         **{k: v for k, v in facts.items() if isinstance(v, (int, float, str, bool))}})
 
     def wait(self, bundle, check, what, timeout=45):
         """Poll the app's state until check(state) holds; the last state is in the error."""
@@ -459,18 +467,20 @@ def joins(J):
             f'the QR says {qr_payload!r}, not the join link {links["qr"]!r}'
 
     # The App Clip first (the full app replaces it), then the app; the app's last join leaves it in the event.
-    with J.step('app.clip.invocation') as facts:
+    with J.step('app.clip.invocation'):
+        # Never handed over on a simulator (every run so far: ~85 s for a skip), so not tried unless asked.
+        if not os.getenv('JOURNEY_TRY_SIMULATOR_LINKS'):
+            raise Skip('a simulator gives the App Clip no invocation URL (_XCAppClipURL works only from Xcode\'s run '
+                       'action; Local Experiences need Settings by hand): a device checks it in phase 4')
         if not J.sim.clip:
             raise Skip('no App Clip in the build (AppClips/ is empty)')
         J.sim.fresh(CLIP_ID)
         # _XCAppClipURL is how Xcode hands a clip its invocation URL when it runs one on a simulator.
         J.launched(CLIP_ID, env={'_XCAppClipURL': links['universal']})
         try:
-            st = J.wait(CLIP_ID, J.joined, 'the invocation URL', 15)
+            J.wait(CLIP_ID, J.joined, 'the invocation URL', 15)
         except AssertionError:
-            raise Skip('the simulator gave the App Clip no invocation URL (_XCAppClipURL works only from Xcode\'s run '
-                       'action; Local Experiences need Settings by hand): a device checks it in phase 4')
-        facts.update(app_clip=bool(st.get('app_clip')), device=st.get('device_id', ''))
+            raise Skip('the simulator gave the App Clip no invocation URL: a device checks it in phase 4')
     with J.step('app.clip.join') as facts:
         if not J.sim.clip:
             raise Skip('no App Clip in the build')
@@ -484,14 +494,18 @@ def joins(J):
         facts.update(device=st['device_id'], places=len(st['locations']), items=len(st['schedule']))
 
     with J.step('app.join.universal') as facts:
+        # An unsigned build has no associated domains, so Safari always gets the link (~110 s for a skip): not tried
+        # unless asked.
+        if not os.getenv('JOURNEY_TRY_SIMULATOR_LINKS'):
+            raise Skip('Universal Links need a team-signed build with the associated domains (the simulator build is '
+                       'unsigned, so Safari opens the link): a device checks it in phase 4')
         J.sim.fresh(APP_ID)
         J.launched(APP_ID)
         J.sim.openurl(links['universal'])
         try:
             st = J.wait(APP_ID, J.joined, 'universal link', 15)
         except AssertionError:
-            raise Skip('iOS opened the link in Safari: Universal Links need a team-signed build with the associated '
-                       'domains (the simulator build is unsigned); a device checks it in phase 4')
+            raise Skip('iOS opened the link in Safari: a device checks it in phase 4')
         facts['device'] = st['device_id']
     with J.step('app.join.qr') as facts:
         if not qr_payload:
@@ -505,12 +519,12 @@ def joins(J):
         J.launched(APP_ID)
         J.sim.openurl(links['scheme'])
         try:
-            st = J.wait(APP_ID, J.joined, f'{links["scheme"]} didn\'t open {code}', 20)
+            st = J.wait(APP_ID, J.joined, f'{links["scheme"]} didn\'t open {code}', 10)
             facts['route'] = 'simctl openurl'
         except AssertionError:
             if (J.sim.state(APP_ID) or {}).get('last_link'):
                 raise  # the app got the link and didn't join: the app's fault
-            # iOS didn't hand the link over (the simulator asks "Open in Attnd?" for a custom scheme and
+            # iOS didn't hand the link over within 10 s (the simulator asks "Open in Attnd?" for a custom scheme and
             # nothing taps it): the screen as it was, then the same link through the scene's own handler.
             J.sim.screenshot(os.path.join(J.out, 'scheme-openurl.png'))
             J.launched(APP_ID, ['-AttndJourneyOpenURL', links['scheme']])
@@ -542,9 +556,12 @@ def same_as_bundle(J, st, facts, timeout=30):
     return st, server
 
 
-def navigation(J):
+def tour(J):
+    """The app's screens, then the pushes: each a task `follow` runs while the web participant has no edit for this
+    phone to check (app.ready comes right after the joins, so the web's edits don't wait for the tour)."""
     hearted = []
-    for name, screen in NAV:
+
+    def screen_step(name, screen):
         with J.step(name) as facts:
             st = J.open_screen(screen)
             err = st.get('screen_error')
@@ -557,13 +574,24 @@ def navigation(J):
             facts['tab'] = st.get('selected_tab') or ''
             if screen == 'heart':
                 assert st['my_schedule_items'], 'My schedule is empty after the heart'
-                hearted = st['my_schedule_items']
+                hearted[:] = st['my_schedule_items']
                 facts['hearted'] = ','.join(map(str, hearted))
             if screen == 'my-schedule':
                 if not hearted:
                     raise Skip('nothing was hearted')
                 assert set(hearted) <= set(st['my_schedule_items']), \
                     f'My schedule lost {set(hearted) - set(st["my_schedule_items"])} after a relaunch'
+
+    tasks, pending = [], list(NAV)
+    while pending:
+        name, screen = pending.pop(0)
+        if screen == 'heart':  # the heart and My schedule back to back: no edit between them
+            nxt = pending.pop(0)
+            tasks.append(lambda a=(name, screen), b=nxt: (screen_step(*a), screen_step(*b)))
+        else:
+            tasks.append(lambda a=(name, screen): screen_step(*a))
+    tasks.append(lambda: pushes(J))
+    return tasks
 
 
 def pushes(J):
@@ -575,22 +603,23 @@ def pushes(J):
             J.sim.push(APP_ID, {'aps': {'content-available': 1}, 'type': 'content_updated', 'event_id': eid,
                                 'content_version': version, 'jitter_ms': 0})
         except RuntimeError as exc:
+            J.push_refused = True  # the console steps go straight to the relaunch refresh
             raise Skip(f'simctl refused the silent push ({str(exc)[-160:]}): real APNs on a device in phase 4')
         st = J.wait(APP_ID, lambda s: any(p['kind'] == 'content_updated' for p in s.get('pushes', [])),
                     'the silent push didn\'t reach the app', 30)
         facts['content_version'] = st.get('content_version') or 0
-    with J.step('app.push.notification') as facts:
+    with J.step('app.push.notification'):
+        # simctl can't grant notification permission, so an alert push is never handed to the app (every run so far):
+        # not tried unless asked.
+        if J.push_refused or not os.getenv('JOURNEY_TRY_SIMULATOR_LINKS'):
+            raise Skip('no notification permission on the simulator (simctl can\'t grant it), so an alert push never '
+                       'reaches the app: real APNs on a device in phase 4')
         try:
             J.sim.push(APP_ID, {'aps': {'alert': {'title': 'Journey push check', 'body': 'simctl push'}},
                                 'type': 'notification', 'event_id': eid})
-        except RuntimeError as exc:
-            raise Skip(f'simctl refused the alert push ({str(exc)[-160:]}; no notification permission on the '
-                       'simulator, which simctl can\'t grant): real APNs on a device in phase 4')
-        try:
             J.wait(APP_ID, lambda s: any(p['kind'] == 'notification' for p in s.get('pushes', [])), 'alert', 20)
-        except AssertionError:
-            raise Skip('the alert push wasn\'t handed to the app (no notification permission on the simulator; '
-                       'simctl can\'t grant it): real APNs on a device in phase 4')
+        except (RuntimeError, AssertionError):
+            raise Skip('the alert push wasn\'t handed to the app: real APNs on a device in phase 4')
 
 
 def refresh(J, step, screen):
@@ -612,41 +641,66 @@ def refresh(J, step, screen):
     return st, via
 
 
-def follow(J, minutes):
+def check_step(J, m, *, late, fresh):
+    """One web console step: the app equal to the bundle plus the step's own check. `late`: the step was done before
+    this phone posted app.ready, so the app is checked as it is now (one refresh for all of them, `fresh`)."""
+    screen, check = CONSOLE[m['step']]
+    with J.step(m['step']) as facts:
+        if m['status'] != 'done':
+            raise Skip(f'the web step {m["status"]}: {(m.get("detail") or {}).get("detail", "")[:200]}')
+        if late:
+            facts['late'] = True  # made before this phone was ready: checked against the latest state
+            if not fresh:
+                fresh.append(refresh(J, m['step'], 'home'))
+            st, via = J.sim.state(APP_ID) or fresh[0][0], 'late'
+        else:
+            st, via = refresh(J, m['step'], screen)
+        facts['refreshed_by'] = via
+        try:
+            st, server = same_as_bundle(J, st, facts)
+        except AssertionError:
+            if not late:
+                raise
+            st, _ = refresh(J, m['step'], 'home')  # the web made another edit meanwhile: once more
+            st, server = same_as_bundle(J, st, facts)
+        detail, zone = m.get('detail') or {}, J.run['event'].get('time_zone')
+        if check(server, detail, zone):
+            assert check(st, detail, zone), f'the app doesn\'t show {m["step"]} (screen {screen}; {detail})'
+        else:
+            facts['superseded'] = True  # a later web step changed it again before the app looked
+
+
+def follow(J, minutes, tasks=()):
+    """Check each web console step as it is done; meanwhile (nothing to check) run the tour's tasks. Steps the web
+    finished before this phone's app.ready are checked late, against the latest state."""
+    tasks = list(tasks)
+    ready_seq = J.seqs.get('app.ready') or 0
     deadline, since, done = time.monotonic() + minutes * 60, 0, set()
     while time.monotonic() < deadline:
         data = J.api.call('GET', f'marks/?since={since}')
         marks = data.get('marks', [])
         since = max([since] + [m['seq'] for m in marks])
-        finished = False
+        finished, checked, fresh = False, False, []
         for m in sorted(marks, key=lambda m: m['seq']):
             if m['participant'] != 'web':
                 continue
             if m['step'] in WEB_END:  # reached is enough: the web participant now waits for participant.done
                 finished = True
-            if m['step'] == 'apps.ready' and m['status'] == 'skipped':
-                # The web participant gave up waiting for the phones: the edits went ahead without them.
-                print(f'The web participant went ahead without the phones: {(m.get("detail") or {}).get("detail", "")}')
-                return
             if m['step'] not in CONSOLE or m['status'] == 'reached' or m['step'] in done:
                 continue
             done.add(m['step'])
-            screen, check = CONSOLE[m['step']]
-            with J.step(m['step']) as facts:
-                if m['status'] != 'done':
-                    raise Skip(f'the web step {m["status"]}: {(m.get("detail") or {}).get("detail", "")[:200]}')
-                st, via = refresh(J, m['step'], screen)
-                facts['refreshed_by'] = via
-                st, server = same_as_bundle(J, st, facts)
-                detail, zone = m.get('detail') or {}, J.run['event'].get('time_zone')
-                if check(server, detail, zone):
-                    assert check(st, detail, zone), f'the app doesn\'t show {m["step"]} (screen {screen}; {detail})'
-                else:
-                    facts['superseded'] = True  # a later web step changed it again before the app looked
+            check_step(J, m, late=bool(ready_seq) and m['seq'] < ready_seq, fresh=fresh)
+            checked = True
         if finished or data.get('status') not in ('running', None):
-            return
-        time.sleep(2)
-    print(f'Stopped following after {minutes} min')
+            break
+        if tasks and not checked:
+            tasks.pop(0)()  # the web has nothing for this phone right now: the next screen of the tour
+        elif not checked:
+            time.sleep(2)
+    else:
+        print(f'Stopped following after {minutes} min')
+    for task in tasks:  # the tour's rest, if the web finished first
+        task()
 
 
 def summary(J, started):
@@ -686,14 +740,15 @@ def main():
     if J.run.get('event'):
         try:
             J.att.join(J.run['event']['id'])
+            J.sim.locate()
             joins(J)
-            navigation(J)
-            pushes(J)
-            with J.step('app.ready') as facts:  # the web participant waits for it before the console edits
+            # Ready right after the joins: the web's edits (and its wait for this phone) start sooner; the tour of the
+            # screens and the pushes run between the edits (`follow`).
+            with J.step('app.ready') as facts:
                 st = J.sim.state(APP_ID) or {}
                 assert J.joined(st), f'the app isn\'t in {J.run["event"]["code"]}'
                 facts['device'] = st.get('device_id', '')
-            follow(J, float(os.getenv('JOURNEY_FOLLOW_TIMEOUT') or 60))
+            follow(J, float(os.getenv('JOURNEY_FOLLOW_TIMEOUT') or 60), tour(J))
         except Exception as exc:  # the web participant must not wait for marks that never come
             crashed = f'{type(exc).__name__}: {str(exc)[:300]}'
             traceback.print_exc()

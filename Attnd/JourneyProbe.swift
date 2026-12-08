@@ -56,6 +56,7 @@ enum JourneyProbe {
     struct Place: Encodable, Equatable {
         var id: Int
         var name: String
+        var snippet: String
         var description: String
         var latitude: Double?
         var longitude: Double?
@@ -116,7 +117,8 @@ enum JourneyProbe {
     }
 
     static func place(_ location: Location) -> Place {
-        Place(id: location.id, name: location.name, description: String(location.description.prefix(200)),
+        Place(id: location.id, name: location.name, snippet: String(location.snippet.prefix(200)),
+              description: String(location.description.prefix(200)),
               latitude: location.latitude, longitude: location.longitude)
     }
 

@@ -45,43 +45,68 @@ APP_ID, CLIP_ID = 'com.arcu.Attnd', 'com.arcu.Attnd.clip'
 STATE = 'Documents/attnd-journey.json'
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# The web participant's console steps (attnd-web journey/web/steps.py) and what an attendee's app must show once each
-# is done: the screen to look at, and a check on the app's state (also run on the attendees' bundle: when the bundle
-# no longer satisfies it, a later web step superseded it and only "the app shows what the bundle says" is checked).
-PLACE, ITEM, NOTE = 'Journey info tent', 'Journey test set', 'Journey update'
+# The web participant's console steps (attnd-web journey/web/steps.py, lib.APP_CHECKED) and what an attendee's app
+# must show once each is done: the screen to look at, and a check on the app's state given the web mark's detail (what
+# the step changed: place, item, local_start as event-local HH:MM, words, title, primary, hidden_tab). The check also
+# runs on the attendees' bundle: when the bundle no longer satisfies it, a later web step already changed it again and
+# only "the app shows what the bundle says" is checked (`superseded`).
+PLACE, ITEM, NOTE = 'Journey info tent', 'Journey test set', 'Journey update'  # older web participants' names
 
 
-def _place(s):
-    return next((p for p in s['locations'] if p['name'].startswith(PLACE)), None)
+def _places(s, d):
+    name = d.get('place')
+    return [p for p in s['locations'] if (p['name'] == name if name else p['name'].startswith(PLACE))]
 
 
-def _item(s):
-    return next((i for i in s['schedule'] if i['name'].startswith(ITEM)), None)
+def _items(s, d):
+    name = d.get('item')
+    return [i for i in s['schedule'] if (i['name'] == name if name else i['name'].startswith(ITEM))]
+
+
+def _local(s, value, zone):
+    """An ISO start time as the event's local HH:MM."""
+    from zoneinfo import ZoneInfo
+    try:
+        when = datetime.fromisoformat((value or '').replace('Z', '+00:00'))
+        return when.astimezone(ZoneInfo(zone or 'America/Chicago')).strftime('%H:%M')
+    except (ValueError, KeyError):  # an unreadable time or zone matches nothing
+        return None
+
+
+def _titles(s, d, suffix=''):
+    title = d.get('title')
+    return [n for n in s['notifications'] if (n['title'] == title if title else
+                                               n['title'].startswith(NOTE) and n['title'].endswith(suffix))]
+
+
+def _timed(s, d, zone):
+    items = _items(s, d)
+    want = d.get('local_start')
+    return bool(items) and (not want or any(_local(s, i['start_time'], zone) == want for i in items))
 
 
 CONSOLE = {
-    'console.preview_join': ('home', None),
-    'console.place_add_draft': ('places', lambda s: not _place(s)),  # a draft never reaches attendees
-    'console.place_publish': ('places', lambda s: bool(_place(s))),
-    'console.place_edit_and_pin': ('places', lambda s: bool((p := _place(s)) and 'lantern kits' in p['description'].lower()
-                                                          and abs((p['latitude'] or 0) - 32.7551) < 1e-4)),
-    'console.place_hide': ('places', lambda s: not _place(s)),
-    'console.place_delete': ('places', lambda s: not _place(s)),
-    'console.item_add_edit': ('schedule', lambda s: bool((i := _item(s)) and 'moved 45 minutes' in i['description'].lower())),
-    'console.item_hide_delete': ('schedule', lambda s: not _item(s)),
-    'console.existing_item_time': ('schedule', None),
-    'console.theme': ('home', lambda s: (s.get('theme_light_primary') or '').upper() == '#1B5E20'),
-    'console.tabs': ('home', lambda s: 'locations' not in s['tabs']),
-    'console.ask_attnd': ('places', None),
-    'console.notify_now': ('updates', lambda s: any(n['title'].startswith(NOTE) and not n['title'].endswith(')')
-                                                    for n in s['notifications'])),
-    'console.notify_scheduled': ('updates', lambda s: not any(n['title'].endswith('(scheduled)')
-                                                              for n in s['notifications'])),
-    'console.notify_urgent': ('updates', lambda s: any(n['title'].endswith('(urgent)') and n['priority'] == 'urgent'
-                                                       for n in s['notifications'])),
+    'console.place_add_draft': ('places', lambda s, d, z: not _places(s, d)),  # a draft never reaches attendees
+    'console.place_publish': ('places', lambda s, d, z: bool(_places(s, d))),
+    'console.place_edit_and_pin': ('places', lambda s, d, z: any(
+        (d.get('words') or 'lantern kits').lower() in (p['description'] + ' ' + p.get('snippet', '')).lower()
+        and abs((p['latitude'] or 0) - 32.7551) < 1e-4 for p in _places(s, d))),
+    'console.place_hide': ('places', lambda s, d, z: not _places(s, d)),
+    'console.place_delete': ('places', lambda s, d, z: not _places(s, d)),
+    'console.item_add_edit': ('schedule', _timed),
+    'console.item_hide_delete': ('schedule', lambda s, d, z: not _items(s, d)),
+    'console.existing_item_time': ('schedule', lambda s, d, z: _timed(s, d, z) if d.get('item') else True),
+    'console.theme': ('home', lambda s, d, z: (s.get('theme_light_primary') or '').upper()
+                      == (d.get('primary') or '#1B5E20').upper()),
+    'console.tabs': ('home', lambda s, d, z: (d.get('hidden_tab') or 'locations') not in s['tabs']),
+    'console.ask_attnd': ('places', lambda s, d, z: not d.get('words') or any(
+        d['words'].lower() in (p['description'] + ' ' + p.get('snippet', '')).lower() for p in s['locations'])),
+    'console.notify_now': ('updates', lambda s, d, z: bool(_titles(s, d, ')') if not d.get('title') else _titles(s, d))),
+    'console.notify_scheduled': ('updates', lambda s, d, z: not _titles(s, d, '(scheduled)')),
+    'console.notify_urgent': ('updates', lambda s, d, z: any(n['priority'] == 'urgent' for n in _titles(s, d, '(urgent)'))),
 }
-# The web participant is finished with attendees' content once one of these has a final mark.
-WEB_END = ('after.health', 'participant.done')
+# The web participant is finished with attendees' content once it reaches one of these.
+WEB_END = ('apps.done', 'after.health')
 NAV = [('app.home', 'home'), ('app.map', 'map'), ('app.places', 'places'), ('app.schedule', 'schedule'),
        ('app.updates', 'updates'), ('app.details.place', 'place'), ('app.details.item', 'item'), ('app.heart', 'heart'),
        ('app.my_schedule', 'my-schedule'), ('app.assistant', 'assistant')]
@@ -159,7 +184,8 @@ def shape(bundle):
         'content_version': bundle.get('content_version'),
         'theme_light_primary': ((ev.get('theme') or {}).get('light') or {}).get('primary'),
         'tabs': display.get('tabs') or [], 'default_tab': display.get('default_tab'),
-        'locations': [{'id': p['id'], 'name': p.get('name') or '', 'description': p.get('description') or '',
+        'locations': [{'id': p['id'], 'name': p.get('name') or '', 'snippet': p.get('snippet') or '',
+                       'description': p.get('description') or '',
                        'latitude': p.get('latitude'), 'longitude': p.get('longitude')} for p in bundle.get('locations') or []],
         'schedule': [{'id': i['id'], 'name': i.get('name') or '', 'description': i.get('description') or '',
                       'start_time': i.get('start_time')} for i in bundle.get('schedule') or []],
@@ -557,8 +583,12 @@ def follow(J, minutes):
         for m in sorted(marks, key=lambda m: m['seq']):
             if m['participant'] != 'web':
                 continue
-            if m['step'] in WEB_END and m['status'] != 'reached':
+            if m['step'] in WEB_END:  # reached is enough: the web participant now waits for participant.done
                 finished = True
+            if m['step'] == 'apps.ready' and m['status'] == 'skipped':
+                # The web participant gave up waiting for the phones: the edits went ahead without them.
+                print(f'The web participant went ahead without the phones: {(m.get("detail") or {}).get("detail", "")}')
+                return
             if m['step'] not in CONSOLE or m['status'] == 'reached' or m['step'] in done:
                 continue
             done.add(m['step'])
@@ -569,11 +599,11 @@ def follow(J, minutes):
                 st, via = refresh(J, m['step'], screen)
                 facts['refreshed_by'] = via
                 st, server = same_as_bundle(J, st, facts)
-                if check:
-                    if check(server):
-                        assert check(st), f'the app doesn\'t show {m["step"]} (screen {screen})'
-                    else:
-                        facts['superseded'] = True  # a later web step changed it again before the app looked
+                detail, zone = m.get('detail') or {}, J.run['event'].get('time_zone')
+                if check(server, detail, zone):
+                    assert check(st, detail, zone), f'the app doesn\'t show {m["step"]} (screen {screen}; {detail})'
+                else:
+                    facts['superseded'] = True  # a later web step changed it again before the app looked
         if finished or data.get('status') not in ('running', None):
             return
         time.sleep(5)
@@ -619,6 +649,10 @@ def main():
         joins(J)
         navigation(J)
         pushes(J)
+        with J.step('app.ready') as facts:  # the web participant waits for it before the console edits
+            st = J.sim.state(APP_ID) or {}
+            assert J.joined(st), f'the app isn\'t in {J.run["event"]["code"]}'
+            facts['device'] = st.get('device_id', '')
         follow(J, float(os.getenv('JOURNEY_FOLLOW_TIMEOUT') or 60))
     totals = summary(J, started)
     # The participant-done mark the web participant waits for before after.health.

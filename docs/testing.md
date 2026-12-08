@@ -55,7 +55,10 @@ folder (event, content version, tabs, theme, places, items, updates, My schedule
 
 Screenshots per step (screens/NN-<step>.png), results.json and summary.md go to `JOURNEY_OUT` (artifact
 `journey-ios-<run>`). journey.yml keeps Xcode's compilation cache between runs (`COMPILATION_CACHE_DIR`, as
-ios.yml does). `JOURNEY_DRY_RUN=1 python3 scripts/ci/journey.py` runs on Linux against a real dev run with a
+ios.yml does). A simctl call that doesn't answer fails its step, not the participant; anything that still stops the
+script posts `app.ready` failed and `participant.done`, so the web participant doesn't wait out its timeouts. Once
+simctl refuses the silent push (CI simulators answer UNErrorDomain 1401), the console steps refresh by relaunch only.
+`JOURNEY_DRY_RUN=1 python3 scripts/ci/journey.py` runs on Linux against a real dev run with a
 stand-in "app" made from the attendees' API (it checks the script, the run API and the marks, not the app). Not
 covered on a simulator (phase 4, a device): Universal Links and the App Clip card, real APNs, notification permission,
 the Live Activity, offline.

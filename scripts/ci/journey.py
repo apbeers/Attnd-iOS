@@ -36,6 +36,7 @@ import re  # noqa: E402
 import subprocess  # noqa: E402
 import tempfile  # noqa: E402
 import time  # noqa: E402
+import traceback  # noqa: E402
 import urllib.error  # noqa: E402
 import urllib.request  # noqa: E402
 from datetime import datetime, timezone  # noqa: E402
@@ -232,8 +233,11 @@ class Simulator:
         self.clip = clips[0] if clips else ''
 
     def simctl(self, *args, env=None, check=True, timeout=120):
-        res = subprocess.run(['xcrun', 'simctl', *args], capture_output=True, text=True, timeout=timeout,
-                             env={**os.environ, **(env or {})})
+        try:
+            res = subprocess.run(['xcrun', 'simctl', *args], capture_output=True, text=True, timeout=timeout,
+                                 env={**os.environ, **(env or {})})
+        except subprocess.TimeoutExpired:  # a stuck simulator fails the step, never the whole participant
+            raise RuntimeError(f'simctl {" ".join(args[:2])}: no answer within {timeout} s')
         if check and res.returncode:
             raise RuntimeError(f'simctl {" ".join(args[:2])}: {res.stderr.strip()[:300]}')
         return res.stdout.strip()
@@ -280,12 +284,15 @@ class Simulator:
         with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
             json.dump(payload, f)
         try:
-            self.simctl('push', self.udid, bundle, f.name)
+            self.simctl('push', self.udid, bundle, f.name, timeout=30)
         finally:
             os.remove(f.name)
 
     def screenshot(self, path):
-        self.simctl('io', self.udid, 'screenshot', '--type=png', path, check=False, timeout=60)
+        try:
+            self.simctl('io', self.udid, 'screenshot', '--type=png', path, check=False, timeout=30)
+        except RuntimeError as exc:
+            print(f'  (no screenshot: {exc})')
         return os.path.exists(path)
 
 
@@ -355,7 +362,7 @@ class DrySimulator:
 class Journey:
     def __init__(self, *, api, att, run, sim, out, dry):
         self.api, self.att, self.run, self.sim, self.out, self.dry = api, att, run, sim, out, dry
-        self.prefix, self.results, self.n = run['device_prefix'], [], 0
+        self.prefix, self.results, self.n, self.push_refused = run['device_prefix'], [], 0, False
         os.makedirs(os.path.join(out, 'screens'), exist_ok=True)
 
     @contextlib.contextmanager
@@ -368,6 +375,8 @@ class Journey:
             yield facts
         except Skip as exc:
             record.update(status='skipped', detail=str(exc))
+            if name == 'app.push.content_updated' and 'refused' in str(exc):
+                self.push_refused = True  # the console steps go straight to the relaunch refresh
         except Exception as exc:
             record.update(status='failed', detail=f'{type(exc).__name__}: {str(exc)[:600]}')
         record['seconds'] = round(time.monotonic() - started, 1)
@@ -589,7 +598,7 @@ def refresh(J, step, screen):
     eid = J.run['event']['id']
     version = J.att.bundle(eid)['content_version']
     st, via = J.sim.state(APP_ID) or {}, 'none'
-    if (st.get('content_version') or 0) < (version or 0):
+    if (st.get('content_version') or 0) < (version or 0) and not J.push_refused:
         try:
             J.sim.push(APP_ID, {'aps': {'content-available': 1}, 'type': 'content_updated', 'event_id': eid,
                                 'content_version': version, 'jitter_ms': 0})
@@ -675,15 +684,23 @@ def main():
         J.run = wait_for_event(J, float(os.getenv('JOURNEY_EVENT_TIMEOUT') or 45))
         facts.update(code=J.run['event']['code'], event_id=J.run['event']['id'])
     if J.run.get('event'):
-        J.att.join(J.run['event']['id'])
-        joins(J)
-        navigation(J)
-        pushes(J)
-        with J.step('app.ready') as facts:  # the web participant waits for it before the console edits
-            st = J.sim.state(APP_ID) or {}
-            assert J.joined(st), f'the app isn\'t in {J.run["event"]["code"]}'
-            facts['device'] = st.get('device_id', '')
-        follow(J, float(os.getenv('JOURNEY_FOLLOW_TIMEOUT') or 60))
+        try:
+            J.att.join(J.run['event']['id'])
+            joins(J)
+            navigation(J)
+            pushes(J)
+            with J.step('app.ready') as facts:  # the web participant waits for it before the console edits
+                st = J.sim.state(APP_ID) or {}
+                assert J.joined(st), f'the app isn\'t in {J.run["event"]["code"]}'
+                facts['device'] = st.get('device_id', '')
+            follow(J, float(os.getenv('JOURNEY_FOLLOW_TIMEOUT') or 60))
+        except Exception as exc:  # the web participant must not wait for marks that never come
+            crashed = f'{type(exc).__name__}: {str(exc)[:300]}'
+            traceback.print_exc()
+            if not any(r['step'] == 'app.ready' for r in J.results):
+                api.mark('app.ready', 'failed', {'detail': crashed})
+            J.results.append({'step': 'participant', 'status': 'failed', 'detail': crashed, 'seconds': 0,
+                              'facts': {}, 'screenshot': ''})
     totals = summary(J, started)
     # The participant-done mark the web participant waits for before after.health.
     api.mark('participant.done', 'done' if not totals['failed'] else 'failed', {**totals, 'dry_run': dry})

@@ -243,6 +243,9 @@ class Simulator:
         for b in (APP_ID, CLIP_ID):
             self.simctl('uninstall', self.udid, b, check=False)
         self.simctl('install', self.udid, self.clip if bundle == CLIP_ID else self.app)
+        # No location prompt over the screens: granted, at the test festival's venue (attnd-web journey/site.py).
+        self.simctl('privacy', self.udid, 'grant', 'location', bundle, check=False)
+        self.simctl('location', self.udid, 'set', '32.7539,-97.3318', check=False)
 
     def container(self, bundle):
         return self.simctl('get_app_container', self.udid, bundle, 'data', check=False)

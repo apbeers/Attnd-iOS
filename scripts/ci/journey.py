@@ -244,8 +244,13 @@ class Simulator:
             self.simctl('uninstall', self.udid, b, check=False)
         self.simctl('install', self.udid, self.clip if bundle == CLIP_ID else self.app)
         # No location prompt over the screens: granted, at the test festival's venue (attnd-web journey/site.py).
-        self.simctl('privacy', self.udid, 'grant', 'location', bundle, check=False)
-        self.simctl('location', self.udid, 'set', '32.7539,-97.3318', check=False)
+        # Not for the App Clip: `simctl privacy` hung on it (Dec 8, 2026).
+        try:
+            if bundle == APP_ID:
+                self.simctl('privacy', self.udid, 'grant', 'location', bundle, check=False, timeout=30)
+            self.simctl('location', self.udid, 'set', '32.7539,-97.3318', check=False, timeout=30)
+        except subprocess.TimeoutExpired:  # a prompt may show; the probe's state doesn't depend on it
+            print('  (location not granted: simctl timed out)')
 
     def container(self, bundle):
         return self.simctl('get_app_container', self.udid, bundle, 'data', check=False)
@@ -542,14 +547,21 @@ def pushes(J):
     with J.step('app.push.content_updated') as facts:
         J.open_screen('home')
         version = J.att.bundle(eid)['content_version']
-        J.sim.push(APP_ID, {'aps': {'content-available': 1}, 'type': 'content_updated', 'event_id': eid,
-                            'content_version': version, 'jitter_ms': 0})
+        try:
+            J.sim.push(APP_ID, {'aps': {'content-available': 1}, 'type': 'content_updated', 'event_id': eid,
+                                'content_version': version, 'jitter_ms': 0})
+        except RuntimeError as exc:
+            raise Skip(f'simctl refused the silent push ({str(exc)[-160:]}): real APNs on a device in phase 4')
         st = J.wait(APP_ID, lambda s: any(p['kind'] == 'content_updated' for p in s.get('pushes', [])),
                     'the silent push didn\'t reach the app', 30)
         facts['content_version'] = st.get('content_version') or 0
     with J.step('app.push.notification') as facts:
-        J.sim.push(APP_ID, {'aps': {'alert': {'title': 'Journey push check', 'body': 'simctl push'}},
-                            'type': 'notification', 'event_id': eid})
+        try:
+            J.sim.push(APP_ID, {'aps': {'alert': {'title': 'Journey push check', 'body': 'simctl push'}},
+                                'type': 'notification', 'event_id': eid})
+        except RuntimeError as exc:
+            raise Skip(f'simctl refused the alert push ({str(exc)[-160:]}; no notification permission on the '
+                       'simulator, which simctl can\'t grant): real APNs on a device in phase 4')
         try:
             J.wait(APP_ID, lambda s: any(p['kind'] == 'notification' for p in s.get('pushes', [])), 'alert', 20)
         except AssertionError:
@@ -563,12 +575,12 @@ def refresh(J, step, screen):
     version = J.att.bundle(eid)['content_version']
     st, via = J.sim.state(APP_ID) or {}, 'none'
     if (st.get('content_version') or 0) < (version or 0):
-        J.sim.push(APP_ID, {'aps': {'content-available': 1}, 'type': 'content_updated', 'event_id': eid,
-                            'content_version': version, 'jitter_ms': 0})
         try:
+            J.sim.push(APP_ID, {'aps': {'content-available': 1}, 'type': 'content_updated', 'event_id': eid,
+                                'content_version': version, 'jitter_ms': 0})
             J.wait(APP_ID, lambda s: (s.get('content_version') or 0) >= version, 'push refresh', 25)
             via = 'push'
-        except AssertionError:
+        except (AssertionError, RuntimeError):  # simctl refused the push, or it didn't land
             via = 'relaunch'  # the foreground refresh of the relaunch below
     st = J.open_screen(screen)
     if via == 'relaunch':

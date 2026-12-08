@@ -2316,6 +2316,7 @@ extension AppState {
         state.assistantOpen = assistant.pageOpen
         state.screen = journeyNotes.screen
         state.screenError = journeyNotes.screenError
+        state.command = journeyNotes.command
         state.lastLink = journeyNotes.lastLink
         state.pushes = journeyNotes.pushes
         JourneyProbe.write(state)
@@ -2338,18 +2339,36 @@ extension AppState {
             await handleOpenURL(url)
             writeJourneyState("opened")
         }
-        guard let screen = JourneyProbe.argument(JourneyProbe.screenKey) else { return }
-        // The saved event is restored and refreshed by the normal launch; wait for it to be shown.
-        var waited = 0
-        while !(hasAppliedDefaultTab && currentEvent != nil), waited < 90 {
-            try? await Task.sleep(for: .seconds(1))
-            waited += 1
+        if let screen = JourneyProbe.argument(JourneyProbe.screenKey) {
+            // The saved event is restored and refreshed by the normal launch; wait for it to be shown.
+            var waited = 0
+            while !(hasAppliedDefaultTab && currentEvent != nil), waited < 90 {
+                try? await Task.sleep(for: .seconds(1))
+                waited += 1
+            }
+            journeyNotes.screenError = openJourneyScreen(screen)
+            // Give SwiftUI time to show it before the runner takes the screenshot.
+            try? await Task.sleep(for: .seconds(2))
+            journeyNotes.screen = screen
+            writeJourneyState("screen")
         }
-        journeyNotes.screenError = openJourneyScreen(screen)
-        // Give SwiftUI time to show it before the runner takes the screenshot.
-        try? await Task.sleep(for: .seconds(2))
-        journeyNotes.screen = screen
-        writeJourneyState("screen")
+        await followJourneyCommands()
+    }
+
+    /// The runner's later screens without a relaunch (`JourneyProbe.commandFileName`, polled twice a second while the
+    /// app runs). A command already there at launch is an earlier launch's: never carried out again.
+    private func followJourneyCommands() async {
+        var handled = JourneyProbe.readCommand()?.id
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard let command = JourneyProbe.readCommand(), command.id != handled else { continue }
+            handled = command.id
+            journeyNotes.screenError = openJourneyScreen(command.screen)
+            try? await Task.sleep(for: .seconds(1))
+            journeyNotes.screen = command.screen
+            journeyNotes.command = command.id
+            writeJourneyState("command")
+        }
     }
 
     /// Opens one screen the way a person would get there; returns why it couldn't (nil: opened).

@@ -44,6 +44,18 @@ final class JourneyProbeTests: XCTestCase {
         XCTAssertEqual(json["my_schedule_items"] as? [Int], [3])
     }
 
+    func testCommandNeedsAnIdAndAScreen() {
+        XCTAssertEqual(JourneyProbe.command(from: Data(#"{"id":"3","screen":"places"}"#.utf8)),
+                       JourneyProbe.Command(id: "3", screen: "places"))
+        XCTAssertNil(JourneyProbe.command(from: Data(#"{"id":"","screen":"places"}"#.utf8)))
+        XCTAssertNil(JourneyProbe.command(from: Data(#"{"id":"3"}"#.utf8)))
+        XCTAssertNil(JourneyProbe.command(from: Data("{\"id\":\"3\",\"scr".utf8)))  // mid-write
+        var state = JourneyProbe.State(reason: "command", writtenAt: "", launch: nil, deviceId: "d", appClip: false)
+        state.command = "3"
+        let json = JourneyProbe.encode(state).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        XCTAssertEqual(json?["command"] as? String, "3")
+    }
+
     func testPushesKeepTheNewestTwenty() {
         var notes = JourneyProbe.Notes()
         for i in 0..<25 { notes.note(JourneyProbe.Push(kind: "content_updated", eventId: 1, contentVersion: i, at: "")) }

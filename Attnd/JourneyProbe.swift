@@ -6,7 +6,8 @@ import Foundation
 /// from the runner, kept in the app's defaults so a later launch by a link stays in the journey):
 /// the server never counts or pushes to those device ids. It changes nothing a person sees; it writes
 /// what the app shows to `Documents/attnd-journey.json` after each bundle applied, link, push and
-/// screen, and opens the screens the runner asks for (`AppState.runJourney`).
+/// screen, and opens the screens the runner asks for (`AppState.runJourney`: a launch argument, then commands in
+/// `Documents/attnd-journey-command.json` without a relaunch).
 enum JourneyProbe {
     /// Launch arguments only (never stored): the screen to open, a scanned QR payload to join, a URL to open
     /// as the scene would, the launch's id.
@@ -15,6 +16,28 @@ enum JourneyProbe {
     static let openURLKey = "AttndJourneyOpenURL"
     static let launchKey = "AttndJourneyLaunch"
     static let stateFileName = "attnd-journey.json"
+    /// The runner's commands while the app runs: `{"id": "<new id>", "screen": "<screen>"}` opens that screen (the
+    /// same names as `screenKey`). simctl can't open the app's own URLs on a simulator (they wait behind iOS's "Open
+    /// in Attnd?"), so the runner writes this file into the app's data container instead of relaunching per screen.
+    static let commandFileName = "attnd-journey-command.json"
+
+    struct Command: Decodable, Equatable, Sendable {
+        var id: String
+        var screen: String
+    }
+
+    /// A command file's contents; nil for anything that isn't one (empty, mid-write, no id or screen).
+    static func command(from data: Data) -> Command? {
+        guard let command = try? JSONDecoder().decode(Command.self, from: data), !command.id.isEmpty,
+              !command.screen.isEmpty else { return nil }
+        return command
+    }
+
+    static func readCommand() -> Command? {
+        guard let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
+              let data = try? Data(contentsOf: dir.appendingPathComponent(commandFileName)) else { return nil }
+        return command(from: data)
+    }
 
     /// The run's device prefix (`ci-journey-<run>-`); nil outside a journey and always in Release builds.
     static func launchPrefix() -> String? {
@@ -114,6 +137,8 @@ enum JourneyProbe {
         var assistantOpen = false
         var screen: String?
         var screenError: String?
+        /// The last command (`commandFileName`) the app carried out.
+        var command: String?
         var lastLink: String?
         var pushes: [Push] = []
     }
@@ -161,6 +186,7 @@ extension JourneyProbe {
         var pushes: [Push] = []
         var screen: String?
         var screenError: String?
+        var command: String?
 
         mutating func note(_ push: Push) {
             pushes = Array((pushes + [push]).suffix(20))

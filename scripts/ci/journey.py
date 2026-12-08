@@ -44,6 +44,7 @@ from urllib.parse import urlsplit  # noqa: E402
 
 APP_ID, CLIP_ID = 'com.arcu.Attnd', 'com.arcu.Attnd.clip'
 STATE = 'Documents/attnd-journey.json'
+COMMAND = 'Documents/attnd-journey-command.json'  # JourneyProbe.commandFileName: a screen without a relaunch
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # The web participant's console steps (attnd-web journey/web/steps.py, lib.APP_CHECKED) and what an attendee's app
@@ -268,8 +269,9 @@ class Simulator:
     def launch(self, bundle, prefix, args=(), env=None):
         self.launches += 1
         base = self.container(bundle)
-        if base and os.path.exists(os.path.join(base, STATE)):
-            os.remove(os.path.join(base, STATE))
+        for name in (STATE, COMMAND):
+            if base and os.path.exists(os.path.join(base, name)):
+                os.remove(os.path.join(base, name))
         self.simctl('launch', '--terminate-running-process', self.udid, bundle, '-AttndJourneyDevicePrefix', prefix,
                     '-AttndJourneyLaunch', str(self.launches), *args,
                     env={f'SIMCTL_CHILD_{k}': v for k, v in (env or {}).items()})
@@ -282,6 +284,18 @@ class Simulator:
                 return json.load(f)
         except (OSError, ValueError):  # not written yet, or mid-write
             return None
+
+    def command(self, bundle, command):
+        """Hand the running app a command (JourneyProbe.commandFileName); False when it has no data container."""
+        base = self.container(bundle)
+        if not base or not os.path.isdir(base):
+            return False
+        path = os.path.join(base, COMMAND)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + '.tmp', 'w') as f:
+            json.dump(command, f)
+        os.replace(path + '.tmp', path)  # whole: the app never reads half a command
+        return True
 
     def openurl(self, url):
         self.simctl('openurl', self.udid, url)
@@ -353,6 +367,10 @@ class DrySimulator:
                 st['screen_error'] = 'unavailable: dry run'
         return st
 
+    def command(self, bundle, command):
+        self.pending.setdefault(bundle, {}).update(screen=command['screen'], command=command['id'])
+        return True
+
     def openurl(self, url):
         if url.startswith('attnd://'):
             self._join(APP_ID, url)
@@ -372,6 +390,7 @@ class Journey:
     def __init__(self, *, api, att, run, sim, out, dry):
         self.api, self.att, self.run, self.sim, self.out, self.dry = api, att, run, sim, out, dry
         self.prefix, self.results, self.n, self.push_refused = run['device_prefix'], [], 0, False
+        self.commands, self.commands_ok = 0, None  # screens by command (None: not tried yet; False: the build can't)
         self.seqs = {}  # step → the seq of its final mark (app.ready's tells which web steps came before it)
         os.makedirs(os.path.join(out, 'screens'), exist_ok=True)
 
@@ -417,10 +436,39 @@ class Journey:
         ev, code = state.get('event') or {}, self.run['event']['code']
         return (ev.get('code') or '').upper() == code.upper() and (state.get('device_id') or '').startswith(self.prefix)
 
-    def open_screen(self, screen, bundle=APP_ID):
+    def open_screen(self, screen, bundle=APP_ID, relaunch=False):
+        """The screen, by a command to the running app (no relaunch, ~1 s) when it has the event's latest content,
+        else by a relaunch with the screen as an argument (whose launch refresh also fetches the content)."""
+        if not relaunch and bundle == APP_ID and self.commands_ok is not False:
+            st = self.by_command(screen)
+            if st:
+                return st
         _, nonce = self.launched(bundle, ['-AttndJourneyScreen', screen])
         return self.wait(bundle, lambda s: s.get('launch') == nonce and s.get('screen') == screen,
                          f'the {screen} screen wasn\'t opened', 120)
+
+    def by_command(self, screen):
+        """The screen by command, or None (the app isn't running or doesn't answer, or its content is behind)."""
+        before = self.sim.state(APP_ID) or {}
+        if not before.get('event'):
+            return None
+        self.commands += 1
+        cid = f'{self.sim.launches}.{self.commands}'
+        if not self.sim.command(APP_ID, {'id': cid, 'screen': screen}):
+            return None
+        try:
+            st = self.wait(APP_ID, lambda s: s.get('command') == cid and s.get('screen') == screen,
+                           f'the {screen} screen by command', 6)
+        except AssertionError:
+            if not self.commands_ok:  # never answered: a build without commands; relaunch from now on
+                self.commands_ok = False
+                print('  (the app takes no screen commands: a relaunch per screen)', flush=True)
+            return None
+        self.commands_ok = True
+        latest = self.att.bundle(self.run['event']['id']).get('content_version') or 0
+        if (st.get('content_version') or 0) < latest:
+            return None  # a web edit the app hasn't fetched: the relaunch's refresh fetches it
+        return st
 
 
 def wait_for_event(J, minutes):
@@ -563,7 +611,9 @@ def tour(J):
 
     def screen_step(name, screen):
         with J.step(name) as facts:
-            st = J.open_screen(screen)
+            # My schedule after a relaunch (the hearts must survive one); the other screens by command when they can.
+            st = J.open_screen(screen, relaunch=screen == 'my-schedule')
+            facts['opened_by'] = 'relaunch' if st.get('command') is None or screen == 'my-schedule' else 'command'
             err = st.get('screen_error')
             if err and screen == 'assistant':
                 raise Skip(f'Ask Attnd {err}')
@@ -574,7 +624,7 @@ def tour(J):
                 st, _ = same_as_bundle(J, st, facts)
             except AssertionError:  # a web edit landed while the screen opened: the relaunch's refresh, once more
                 facts['reopened'] = True
-                st, _ = same_as_bundle(J, J.open_screen(screen), facts)
+                st, _ = same_as_bundle(J, J.open_screen(screen, relaunch=True), facts)
             facts['tab'] = st.get('selected_tab') or ''
             if screen == 'heart':
                 assert st['my_schedule_items'], 'My schedule is empty after the heart'
@@ -639,7 +689,7 @@ def refresh(J, step, screen):
             via = 'push'
         except (AssertionError, RuntimeError):  # simctl refused the push, or it didn't land
             via = 'relaunch'  # the foreground refresh of the relaunch below
-    st = J.open_screen(screen)
+    st = J.open_screen(screen, relaunch=via == 'relaunch')
     if via == 'relaunch':
         st = J.wait(APP_ID, lambda s: (s.get('content_version') or 0) >= version, 'the relaunch\'s refresh', 30)
     return st, via

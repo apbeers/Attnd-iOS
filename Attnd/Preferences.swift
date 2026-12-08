@@ -3,7 +3,7 @@
 //
 // The storage layer's small device keys (docs/storage.md): the UserDefaults values that belong to no
 // event and to no AppState property: the server switch, App Attest's key id, the logging state, the
-// Live Activity's scheduled starts, the old-shortcuts build marker and the debug-region flag. One typed
+// Live Activity's scheduled starts, the old-shortcuts build marker, the debug-region flag and the journey's device prefix. One typed
 // accessor per key, under the key older builds already used (nothing to migrate). AppState and
 // PlanStore keep their own keys; the Keychain is KeychainHelper. A nil value removes the key.
 
@@ -48,6 +48,15 @@ enum Preferences {
     /// `-AttndDebugRegions YES` sets it for the run).
     static var debugRegions: Bool {
         defaults.bool(forKey: "AttndDebugRegions")
+    }
+
+    // MARK: Customer journey (`JourneyProbe`, Debug / Dev builds only)
+
+    /// The journey run's device prefix (`ci-journey-<run>-`): the runner's launch argument
+    /// `-AttndJourneyDevicePrefix`, stored under the same key so a later launch by a link stays in the journey.
+    static var journeyDevicePrefix: String? {
+        get { defaults.string(forKey: "AttndJourneyDevicePrefix") }
+        set { store(newValue, "AttndJourneyDevicePrefix") }
     }
 
     // MARK: Live Activity (`LiveFollowController`)

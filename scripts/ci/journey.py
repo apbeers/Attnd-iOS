@@ -1,0 +1,631 @@
+#!/usr/bin/env python3
+"""The customer journey's iOS participant (attnd-web docs/system/journey.md → The iOS participant; docs/testing.md).
+
+Joins a run the web participant made, as an attendee on an iOS simulator driven with simctl, and posts its own marks
+as participant `ios` with the web participant's step names. The app (a Debug simulator build against the dev server)
+reports what it shows in Documents/attnd-journey.json (Attnd/JourneyProbe.swift); this script compares that with the
+attendees' API and takes a screenshot per step. Stdlib only.
+
+    JOURNEY_SERVER=https://dev.attnd.app JOURNEY_CI_KEY=… ATTND_API_KEY=… JOURNEY_RUN=<run> \\
+    JOURNEY_APP=build/JourneyDerivedData/Build/Products/Debug-iphonesimulator/Attnd.app JOURNEY_DEVICE=<udid> \\
+    python3 scripts/ci/journey.py        # scripts/ci/journey.sh builds the app, boots a simulator and runs this
+
+Environment:
+  JOURNEY_SERVER          the server (never production: attnd.app is refused)
+  JOURNEY_CI_KEY          the run API's key (sent as X-Journey-Key and Authorization)
+  ATTND_API_KEY           the apps' static key on dev (the attendee bundle checks)
+  JOURNEY_RUN             the run's token (the workflow's setup job made it)
+  JOURNEY_APP, JOURNEY_DEVICE   the built Attnd.app and a booted simulator's udid
+  JOURNEY_DRY_RUN         1: no simulator (Linux): a stand-in "app" built from the attendees' API, to check this
+                          script, the run API and the marks against a real run
+  JOURNEY_OUT             screenshots, results.json and summary.md (default build/journey)
+  JOURNEY_EVENT_TIMEOUT   minutes to wait for the web participant's event (default 45)
+  JOURNEY_FOLLOW_TIMEOUT  minutes to follow the web participant's console steps (default 60)
+
+Exit code 1 when a step failed; skipped steps (what a simulator can't do) are reported, not failures.
+"""
+import os
+import sys
+
+# scripts/ci holds a warnings.py: keep this folder off the import path so the standard library's wins.
+sys.path = [p for p in sys.path if os.path.abspath(p or '.') != os.path.dirname(os.path.abspath(__file__))]
+
+import contextlib  # noqa: E402
+import json  # noqa: E402
+import re  # noqa: E402
+import subprocess  # noqa: E402
+import tempfile  # noqa: E402
+import time  # noqa: E402
+import urllib.error  # noqa: E402
+import urllib.request  # noqa: E402
+from datetime import datetime, timezone  # noqa: E402
+from urllib.parse import urlsplit  # noqa: E402
+
+APP_ID, CLIP_ID = 'com.arcu.Attnd', 'com.arcu.Attnd.clip'
+STATE = 'Documents/attnd-journey.json'
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# The web participant's console steps (attnd-web journey/web/steps.py) and what an attendee's app must show once each
+# is done: the screen to look at, and a check on the app's state (also run on the attendees' bundle: when the bundle
+# no longer satisfies it, a later web step superseded it and only "the app shows what the bundle says" is checked).
+PLACE, ITEM, NOTE = 'Journey info tent', 'Journey test set', 'Journey update'
+
+
+def _place(s):
+    return next((p for p in s['locations'] if p['name'].startswith(PLACE)), None)
+
+
+def _item(s):
+    return next((i for i in s['schedule'] if i['name'].startswith(ITEM)), None)
+
+
+CONSOLE = {
+    'console.preview_join': ('home', None),
+    'console.place_add_draft': ('places', lambda s: not _place(s)),  # a draft never reaches attendees
+    'console.place_publish': ('places', lambda s: bool(_place(s))),
+    'console.place_edit_and_pin': ('places', lambda s: bool((p := _place(s)) and 'lantern kits' in p['description'].lower()
+                                                          and abs((p['latitude'] or 0) - 32.7551) < 1e-4)),
+    'console.place_hide': ('places', lambda s: not _place(s)),
+    'console.place_delete': ('places', lambda s: not _place(s)),
+    'console.item_add_edit': ('schedule', lambda s: bool((i := _item(s)) and 'moved 45 minutes' in i['description'].lower())),
+    'console.item_hide_delete': ('schedule', lambda s: not _item(s)),
+    'console.existing_item_time': ('schedule', None),
+    'console.theme': ('home', lambda s: (s.get('theme_light_primary') or '').upper() == '#1B5E20'),
+    'console.tabs': ('home', lambda s: 'locations' not in s['tabs']),
+    'console.ask_attnd': ('places', None),
+    'console.notify_now': ('updates', lambda s: any(n['title'].startswith(NOTE) and not n['title'].endswith(')')
+                                                    for n in s['notifications'])),
+    'console.notify_scheduled': ('updates', lambda s: not any(n['title'].endswith('(scheduled)')
+                                                              for n in s['notifications'])),
+    'console.notify_urgent': ('updates', lambda s: any(n['title'].endswith('(urgent)') and n['priority'] == 'urgent'
+                                                       for n in s['notifications'])),
+}
+# The web participant is finished with attendees' content once one of these has a final mark.
+WEB_END = ('after.health', 'participant.done')
+NAV = [('app.home', 'home'), ('app.map', 'map'), ('app.places', 'places'), ('app.schedule', 'schedule'),
+       ('app.updates', 'updates'), ('app.details.place', 'place'), ('app.details.item', 'item'), ('app.heart', 'heart'),
+       ('app.my_schedule', 'my-schedule'), ('app.assistant', 'assistant')]
+
+
+class Skip(Exception):
+    """Something a simulator can't do (or an earlier step didn't leave): reported with the reason, never a failure."""
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+
+def http(method, url, *, body=None, headers=None, timeout=60, raw=False):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method, headers={
+        'Content-Type': 'application/json', 'User-Agent': 'attnd-ci journey-ios/1', **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            content = resp.read()
+            return resp.status, content if raw else (json.loads(content) if content else None)
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read()[:300].decode('utf-8', 'replace')
+
+
+class RunApi:
+    """The run record on dev (/journey/api/runs/<run>/…). The key goes in X-Journey-Key too: a proxy may own Authorization."""
+
+    def __init__(self, server, key, token):
+        self.base, self.key, self.token = f'{server}/journey/api/runs/{token}/', key, token
+
+    def call(self, method, path='', body=None, raw=False):
+        status, data = http(method, self.base + path, body=body, raw=raw,
+                            headers={'Authorization': f'Bearer {self.key}', 'X-Journey-Key': self.key})
+        if status >= 400:
+            raise RuntimeError(f'run API {method} {path or "/"}: HTTP {status} {data}')
+        return data
+
+    def mark(self, step, status, detail=None):
+        try:
+            return self.call('POST', 'marks/', {'participant': 'ios', 'step': step, 'status': status,
+                                                'detail': detail or {}})['seq']
+        except Exception as exc:  # a lost mark never fails the journey; printed for the log
+            print(f'  (mark {step} {status} not saved: {exc})')
+            return None
+
+
+class AttendeeApi:
+    """The apps' API v2 as a phone uses it, with a `ci-journey-<run>-ios-check` device id (never counted)."""
+
+    def __init__(self, server, key, device):
+        self.base, self.key, self.device = f'{server}/api/v2/', key, device
+
+    def call(self, method, path, body=None):
+        status, data = http(method, self.base + path, body=body,
+                            headers={'Authorization': f'Bearer {self.key}', 'X-Device-Id': self.device})
+        if status >= 400:
+            raise AssertionError(f'{method} {path}: HTTP {status} {str(data)[:200]}')
+        return data
+
+    def join(self, event_id):
+        return self.call('POST', f'events/{event_id}/join/', {'device_id': self.device, 'platform': 'ios',
+                                                               'app_version': 'journey-ios'})
+
+    def bundle(self, event_id):
+        return self.call('GET', f'events/{event_id}/bundle/')
+
+
+def shape(bundle):
+    """The attendees' bundle in the probe's shape (Attnd/JourneyProbe.swift → State)."""
+    ev = bundle['event']
+    display = bundle.get('display') or {}
+    return {
+        'event': {'id': ev['id'], 'code': ev.get('event_code') or ev.get('code'), 'name': ev.get('name')},
+        'content_version': bundle.get('content_version'),
+        'theme_light_primary': ((ev.get('theme') or {}).get('light') or {}).get('primary'),
+        'tabs': display.get('tabs') or [], 'default_tab': display.get('default_tab'),
+        'locations': [{'id': p['id'], 'name': p.get('name') or '', 'description': p.get('description') or '',
+                       'latitude': p.get('latitude'), 'longitude': p.get('longitude')} for p in bundle.get('locations') or []],
+        'schedule': [{'id': i['id'], 'name': i.get('name') or '', 'description': i.get('description') or '',
+                      'start_time': i.get('start_time')} for i in bundle.get('schedule') or []],
+        'notifications': [{'id': n['id'], 'title': n.get('title') or '', 'priority': n.get('priority') or 'normal'}
+                          for n in bundle.get('notifications') or []],
+    }
+
+
+def instant(value):
+    """An ISO 8601 time as a UTC minute ('Z' or an offset alike); None stays None."""
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace('Z', '+00:00')).astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M')
+    except ValueError:  # an unreadable time compares as itself
+        return value
+
+
+def differences(app, server):
+    """What the app shows that the attendees' bundle doesn't say (or the other way round); [] when they agree."""
+    out = []
+    if (app.get('event') or {}).get('id') != server['event']['id']:
+        return [f'event {(app.get("event") or {}).get("id")} instead of {server["event"]["id"]}']
+    for key in ('locations', 'schedule', 'notifications'):
+        a, s = {x['id'] for x in app[key]}, {x['id'] for x in server[key]}
+        if a != s:
+            out.append(f'{key}: app has {len(a)} ({sorted(a - s)[:5]} extra), bundle {len(s)} ({sorted(s - a)[:5]} missing)')
+    times = {i['id']: instant(i['start_time']) for i in server['schedule']}
+    moved = [i['id'] for i in app['schedule'] if i['id'] in times and instant(i['start_time']) != times[i['id']]]
+    if moved:
+        out.append(f'start times differ for items {moved[:5]}')
+    return out
+
+
+# ---------------------------------------------------------------------------
+# The simulator (simctl) and its stand-in for a dry run
+# ---------------------------------------------------------------------------
+
+class Simulator:
+    def __init__(self, udid, app):
+        self.udid, self.app, self.launches = udid, app, 0
+        clips = [os.path.join(app, 'AppClips', n) for n in sorted(os.listdir(os.path.join(app, 'AppClips')))] \
+            if os.path.isdir(os.path.join(app, 'AppClips')) else []
+        self.clip = clips[0] if clips else ''
+
+    def simctl(self, *args, env=None, check=True, timeout=120):
+        res = subprocess.run(['xcrun', 'simctl', *args], capture_output=True, text=True, timeout=timeout,
+                             env={**os.environ, **(env or {})})
+        if check and res.returncode:
+            raise RuntimeError(f'simctl {" ".join(args[:2])}: {res.stderr.strip()[:300]}')
+        return res.stdout.strip()
+
+    def fresh(self, bundle):
+        """Nothing of the app or the clip left on the simulator, then a clean install of `bundle`."""
+        for b in (APP_ID, CLIP_ID):
+            self.simctl('uninstall', self.udid, b, check=False)
+        self.simctl('install', self.udid, self.clip if bundle == CLIP_ID else self.app)
+
+    def container(self, bundle):
+        return self.simctl('get_app_container', self.udid, bundle, 'data', check=False)
+
+    def launch(self, bundle, prefix, args=(), env=None):
+        self.launches += 1
+        base = self.container(bundle)
+        if base and os.path.exists(os.path.join(base, STATE)):
+            os.remove(os.path.join(base, STATE))
+        self.simctl('launch', '--terminate-running-process', self.udid, bundle, '-AttndJourneyDevicePrefix', prefix,
+                    '-AttndJourneyLaunch', str(self.launches), *args,
+                    env={f'SIMCTL_CHILD_{k}': v for k, v in (env or {}).items()})
+        return str(self.launches)
+
+    def state(self, bundle):
+        base = self.container(bundle)
+        try:
+            with open(os.path.join(base, STATE)) as f:
+                return json.load(f)
+        except (OSError, ValueError):  # not written yet, or mid-write
+            return None
+
+    def openurl(self, url):
+        self.simctl('openurl', self.udid, url)
+
+    def push(self, bundle, payload):
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
+            json.dump(payload, f)
+        try:
+            self.simctl('push', self.udid, bundle, f.name)
+        finally:
+            os.remove(f.name)
+
+    def screenshot(self, path):
+        self.simctl('io', self.udid, 'screenshot', '--type=png', path, check=False, timeout=60)
+        return os.path.exists(path)
+
+
+class DrySimulator:
+    """No simulator (Linux): an "app" that joins with the attendees' API and reports the bundle as the probe would.
+    It checks this script, the run API and the marks against a real run; it proves nothing about the app."""
+
+    def __init__(self, server, key):
+        self.server, self.key, self.launches, self.joined, self.device = server, key, 0, {}, {}
+        self.pending, self.hearts, self.clip = {}, [], 'dry'
+
+    def fresh(self, bundle):
+        self.joined.pop(bundle, None)
+        self.device[bundle] = None
+
+    def launch(self, bundle, prefix, args=(), env=None):
+        self.launches += 1
+        self.device[bundle] = self.device.get(bundle) or f'{prefix}ios-{"clip-" if bundle == CLIP_ID else ""}dry'
+        args = list(args)
+        self.pending[bundle] = {'launch': str(self.launches)}
+        if '-AttndJourneyScanned' in args:
+            self._join(bundle, args[args.index('-AttndJourneyScanned') + 1])
+        if '-AttndJourneyScreen' in args:
+            self.pending[bundle]['screen'] = args[args.index('-AttndJourneyScreen') + 1]
+        return str(self.launches)
+
+    def _join(self, bundle, url):
+        m = re.search(r'join/([A-Za-z0-9_-]+)', url)
+        if not m:
+            return
+        att = AttendeeApi(self.server, self.key, self.device[bundle])
+        found = att.call('GET', f'events/lookup/?q={m.group(1)}')
+        event = found.get('event') or found
+        att.join(event['id'])
+        self.joined[bundle] = event['id']
+
+    def state(self, bundle):
+        st = {'device_id': self.device.get(bundle), 'app_clip': bundle == CLIP_ID, 'pushes': [], 'event': None,
+              'locations': [], 'schedule': [], 'notifications': [], 'tabs': [], 'my_schedule_items': list(self.hearts),
+              'has_assistant': False, **self.pending.get(bundle, {})}
+        if bundle in self.joined:
+            st.update(shape(AttendeeApi(self.server, self.key, self.device[bundle]).bundle(self.joined[bundle])))
+            screen = st.get('screen')
+            if screen == 'heart' and st['schedule']:
+                self.hearts = self.hearts or [st['schedule'][0]['id']]
+                st['my_schedule_items'] = list(self.hearts)
+            if screen == 'assistant':
+                st['screen_error'] = 'unavailable: dry run'
+        return st
+
+    def openurl(self, url):
+        if url.startswith('attnd://'):
+            self._join(APP_ID, url)
+
+    def push(self, bundle, payload):
+        self.pending.setdefault(bundle, {})['pushes'] = [{'kind': payload.get('type'), 'at': now()}]
+
+    def screenshot(self, path):
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Steps
+# ---------------------------------------------------------------------------
+
+class Journey:
+    def __init__(self, *, api, att, run, sim, out, dry):
+        self.api, self.att, self.run, self.sim, self.out, self.dry = api, att, run, sim, out, dry
+        self.prefix, self.results, self.n = run['device_prefix'], [], 0
+        os.makedirs(os.path.join(out, 'screens'), exist_ok=True)
+
+    @contextlib.contextmanager
+    def step(self, name):
+        started, facts = time.monotonic(), {}
+        record = {'step': name, 'status': 'passed', 'detail': '', 'started': now(), 'facts': facts}
+        print(f'▶ {name}', flush=True)
+        self.api.mark(name, 'reached')
+        try:
+            yield facts
+        except Skip as exc:
+            record.update(status='skipped', detail=str(exc))
+        except Exception as exc:
+            record.update(status='failed', detail=f'{type(exc).__name__}: {str(exc)[:600]}')
+        record['seconds'] = round(time.monotonic() - started, 1)
+        self.n += 1
+        shot = os.path.join(self.out, 'screens', f'{self.n:02d}-{name}.png')
+        record['screenshot'] = os.path.relpath(shot, self.out) if self.sim.screenshot(shot) else ''
+        self.results.append(record)
+        icon = {'passed': '✓', 'failed': '✗', 'skipped': '–'}[record['status']]
+        print(f'  {icon} {name} {record["status"]} in {record["seconds"]} s {record["detail"][:300]}', flush=True)
+        self.api.mark(name, {'passed': 'done', 'failed': 'failed'}.get(record['status'], 'skipped'),
+                      {'seconds': record['seconds'], 'detail': record['detail'][:300],
+                       **{k: v for k, v in facts.items() if isinstance(v, (int, float, str, bool))}})
+
+    def wait(self, bundle, check, what, timeout=45):
+        """Poll the app's state until check(state) holds; the last state is in the error."""
+        deadline, last = time.monotonic() + timeout, None
+        while time.monotonic() < deadline:
+            last = self.sim.state(bundle)
+            if last and check(last):
+                return last
+            time.sleep(1)
+        raise AssertionError(f'{what} within {timeout} s (app: event {(last or {}).get("event")}, '
+                             f'screen {(last or {}).get("screen")}, error {(last or {}).get("screen_error")})')
+
+    def launched(self, bundle, args=(), env=None):
+        nonce = self.sim.launch(bundle, self.prefix, args, env)
+        return self.wait(bundle, lambda s: s.get('launch') == nonce, 'the app didn\'t start', 60), nonce
+
+    def joined(self, state):
+        ev, code = state.get('event') or {}, self.run['event']['code']
+        return (ev.get('code') or '').upper() == code.upper() and (state.get('device_id') or '').startswith(self.prefix)
+
+    def open_screen(self, screen, bundle=APP_ID):
+        _, nonce = self.launched(bundle, ['-AttndJourneyScreen', screen])
+        return self.wait(bundle, lambda s: s.get('launch') == nonce and s.get('screen') == screen,
+                         f'the {screen} screen wasn\'t opened', 120)
+
+
+def wait_for_event(J, minutes):
+    deadline = time.monotonic() + minutes * 60
+    while True:
+        run = J.api.call('GET')
+        if run.get('event'):
+            return run
+        if run.get('status') not in ('running', None):
+            raise Skip(f'the run is {run.get("status")} without an event')
+        web = {m['step']: m['status'] for m in run.get('marks', []) if m['participant'] == 'web'}
+        if web.get('org.publish') in ('failed', 'skipped') or any(web.get(s) for s in WEB_END):
+            raise Skip(f'the web participant named no event (org.publish {web.get("org.publish")})')
+        if time.monotonic() > deadline:
+            raise Skip(f'no event after {minutes} min')
+        time.sleep(10)
+
+
+def decode_qr(J, png):
+    """The QR's payload: CoreImage on macOS (scripts/ci/journey_qr.swift); a dry run takes the universal link."""
+    if J.dry:
+        return J.run['event']['links']['qr']
+    res = subprocess.run(['xcrun', 'swift', os.path.join(ROOT, 'scripts/ci/journey_qr.swift'), png],
+                         capture_output=True, text=True, timeout=300)
+    if res.returncode:
+        raise AssertionError(f'QR decode failed: {res.stderr.strip()[:300]}')
+    return res.stdout.strip()
+
+
+def joins(J):
+    ev = J.run['event']
+    links, code = ev['links'], ev['code']
+    qr_payload = ''
+    with J.step('app.qr_payload') as facts:
+        png = os.path.join(J.out, 'join-qr.png')
+        with open(png, 'wb') as f:
+            f.write(J.api.call('GET', 'qr.png', raw=True))
+        qr_payload = decode_qr(J, png)
+        facts['payload'] = qr_payload
+        assert qr_payload == links['qr'] and f'/join/{code}'.lower() in qr_payload.lower(), \
+            f'the QR says {qr_payload!r}, not the join link {links["qr"]!r}'
+
+    # The App Clip first (the full app replaces it), then the app; the app's last join leaves it in the event.
+    with J.step('app.clip.invocation') as facts:
+        if not J.sim.clip:
+            raise Skip('no App Clip in the build (AppClips/ is empty)')
+        J.sim.fresh(CLIP_ID)
+        # _XCAppClipURL is how Xcode hands a clip its invocation URL when it runs one on a simulator.
+        J.launched(CLIP_ID, env={'_XCAppClipURL': links['universal']})
+        try:
+            st = J.wait(CLIP_ID, J.joined, 'the invocation URL', 40)
+        except AssertionError:
+            raise Skip('the simulator gave the App Clip no invocation URL (_XCAppClipURL works only from Xcode\'s run '
+                       'action; Local Experiences need Settings by hand): a device checks it in phase 4')
+        facts.update(app_clip=bool(st.get('app_clip')), device=st.get('device_id', ''))
+    with J.step('app.clip.join') as facts:
+        if not J.sim.clip:
+            raise Skip('no App Clip in the build')
+        if not qr_payload:
+            raise Skip('no QR payload')
+        J.sim.fresh(CLIP_ID)
+        J.launched(CLIP_ID, ['-AttndJourneyScanned', qr_payload])
+        st = J.wait(CLIP_ID, J.joined, f'the App Clip didn\'t open {code}', 60)
+        assert st.get('app_clip'), 'the state doesn\'t come from the App Clip'
+        assert '-ios-clip-' in st['device_id'], f'device id {st["device_id"]}'
+        facts.update(device=st['device_id'], places=len(st['locations']), items=len(st['schedule']))
+
+    with J.step('app.join.universal') as facts:
+        J.sim.fresh(APP_ID)
+        J.launched(APP_ID)
+        J.sim.openurl(links['universal'])
+        try:
+            st = J.wait(APP_ID, J.joined, 'universal link', 40)
+        except AssertionError:
+            raise Skip('iOS opened the link in Safari: Universal Links need a team-signed build with the associated '
+                       'domains (the simulator build is unsigned); a device checks it in phase 4')
+        facts['device'] = st['device_id']
+    with J.step('app.join.qr') as facts:
+        if not qr_payload:
+            raise Skip('no QR payload')
+        J.sim.fresh(APP_ID)
+        J.launched(APP_ID, ['-AttndJourneyScanned', qr_payload])
+        st = J.wait(APP_ID, J.joined, f'the scanned code didn\'t open {code}', 60)
+        facts['device'] = st['device_id']
+    with J.step('app.join.scheme') as facts:
+        J.sim.fresh(APP_ID)
+        J.launched(APP_ID)
+        J.sim.openurl(links['scheme'])
+        st = J.wait(APP_ID, J.joined, f'{links["scheme"]} didn\'t open {code}', 60)
+        facts.update(device=st['device_id'], places=len(st['locations']), items=len(st['schedule']),
+                     pending_tour=bool(st.get('pending_tour')))
+    # Whatever happened above, the app is in the event for the rest (the scanned path needs no signing).
+    st = J.sim.state(APP_ID)
+    if not (st and J.joined(st)) and qr_payload:
+        J.sim.fresh(APP_ID)
+        J.launched(APP_ID, ['-AttndJourneyScanned', qr_payload])
+        J.wait(APP_ID, J.joined, 'rejoin', 60)
+
+
+def same_as_bundle(J, st, facts, timeout=30):
+    """The app shows what the attendees' bundle says (after a refresh: polled until the versions agree)."""
+    eid = J.run['event']['id']
+    deadline = time.monotonic() + timeout
+    while True:
+        server = shape(J.att.bundle(eid))
+        diff = differences(st, server)
+        if not diff or time.monotonic() > deadline:
+            break
+        time.sleep(3)
+        st = J.sim.state(APP_ID) or st
+    facts.update(content_version=st.get('content_version') or 0, bundle_version=server['content_version'] or 0)
+    assert not diff, '; '.join(diff)
+    return st, server
+
+
+def navigation(J):
+    hearted = []
+    for name, screen in NAV:
+        with J.step(name) as facts:
+            st = J.open_screen(screen)
+            err = st.get('screen_error')
+            if err and screen == 'assistant':
+                raise Skip(f'Ask Attnd {err}')
+            if err and 'isn\'t one of the event\'s tabs' in err:
+                raise Skip(err)
+            assert not err, err
+            st, _ = same_as_bundle(J, st, facts)
+            facts['tab'] = st.get('selected_tab') or ''
+            if screen == 'heart':
+                assert st['my_schedule_items'], 'My schedule is empty after the heart'
+                hearted = st['my_schedule_items']
+                facts['hearted'] = ','.join(map(str, hearted))
+            if screen == 'my-schedule':
+                if not hearted:
+                    raise Skip('nothing was hearted')
+                assert set(hearted) <= set(st['my_schedule_items']), \
+                    f'My schedule lost {set(hearted) - set(st["my_schedule_items"])} after a relaunch'
+
+
+def pushes(J):
+    eid = J.run['event']['id']
+    with J.step('app.push.content_updated') as facts:
+        J.open_screen('home')
+        version = J.att.bundle(eid)['content_version']
+        J.sim.push(APP_ID, {'aps': {'content-available': 1}, 'type': 'content_updated', 'event_id': eid,
+                            'content_version': version, 'jitter_ms': 0})
+        st = J.wait(APP_ID, lambda s: any(p['kind'] == 'content_updated' for p in s.get('pushes', [])),
+                    'the silent push didn\'t reach the app', 30)
+        facts['content_version'] = st.get('content_version') or 0
+    with J.step('app.push.notification') as facts:
+        J.sim.push(APP_ID, {'aps': {'alert': {'title': 'Journey push check', 'body': 'simctl push'}},
+                            'type': 'notification', 'event_id': eid})
+        try:
+            J.wait(APP_ID, lambda s: any(p['kind'] == 'notification' for p in s.get('pushes', [])), 'alert', 20)
+        except AssertionError:
+            raise Skip('the alert push wasn\'t handed to the app (no notification permission on the simulator; '
+                       'simctl can\'t grant it): real APNs on a device in phase 4')
+
+
+def refresh(J, step, screen):
+    """After a web console step: a content_updated push (as the server would send), then the step's screen."""
+    eid = J.run['event']['id']
+    version = J.att.bundle(eid)['content_version']
+    st, via = J.sim.state(APP_ID) or {}, 'none'
+    if (st.get('content_version') or 0) < (version or 0):
+        J.sim.push(APP_ID, {'aps': {'content-available': 1}, 'type': 'content_updated', 'event_id': eid,
+                            'content_version': version, 'jitter_ms': 0})
+        try:
+            J.wait(APP_ID, lambda s: (s.get('content_version') or 0) >= version, 'push refresh', 25)
+            via = 'push'
+        except AssertionError:
+            via = 'relaunch'  # the foreground refresh of the relaunch below
+    st = J.open_screen(screen)
+    if via == 'relaunch':
+        st = J.wait(APP_ID, lambda s: (s.get('content_version') or 0) >= version, 'the relaunch\'s refresh', 30)
+    return st, via
+
+
+def follow(J, minutes):
+    deadline, since, done = time.monotonic() + minutes * 60, 0, set()
+    while time.monotonic() < deadline:
+        data = J.api.call('GET', f'marks/?since={since}')
+        marks = data.get('marks', [])
+        since = max([since] + [m['seq'] for m in marks])
+        finished = False
+        for m in sorted(marks, key=lambda m: m['seq']):
+            if m['participant'] != 'web':
+                continue
+            if m['step'] in WEB_END and m['status'] != 'reached':
+                finished = True
+            if m['step'] not in CONSOLE or m['status'] == 'reached' or m['step'] in done:
+                continue
+            done.add(m['step'])
+            screen, check = CONSOLE[m['step']]
+            with J.step(m['step']) as facts:
+                if m['status'] != 'done':
+                    raise Skip(f'the web step {m["status"]}: {(m.get("detail") or {}).get("detail", "")[:200]}')
+                st, via = refresh(J, m['step'], screen)
+                facts['refreshed_by'] = via
+                st, server = same_as_bundle(J, st, facts)
+                if check:
+                    if check(server):
+                        assert check(st), f'the app doesn\'t show {m["step"]} (screen {screen})'
+                    else:
+                        facts['superseded'] = True  # a later web step changed it again before the app looked
+        if finished or data.get('status') not in ('running', None):
+            return
+        time.sleep(5)
+    print(f'Stopped following after {minutes} min')
+
+
+def summary(J, started):
+    totals = {s: sum(r['status'] == s for r in J.results) for s in ('passed', 'failed', 'skipped')}
+    lines = [f'## iOS participant · run `{J.run["run"]}`', '',
+             f'{totals["passed"]} passed · {totals["failed"]} failed · {totals["skipped"]} skipped · '
+             f'{round((time.monotonic() - started) / 60, 1)} min{" · DRY RUN (no simulator)" if J.dry else ""}', '',
+             '| Step | Result | s | Detail |', '|---|---|---|---|']
+    for r in J.results:
+        lines.append(f'| `{r["step"]}` | {r["status"]} | {r["seconds"]} | {r["detail"][:160].replace("|", "/")} |')
+    with open(os.path.join(J.out, 'summary.md'), 'w') as f:
+        f.write('\n'.join(lines) + '\n')
+    with open(os.path.join(J.out, 'results.json'), 'w') as f:
+        json.dump({'run': J.run['run'], 'dry_run': J.dry, 'totals': totals, 'steps': J.results}, f, indent=1)
+    return totals
+
+
+def main():
+    server = (os.getenv('JOURNEY_SERVER') or 'https://dev.attnd.app').rstrip('/')
+    if (urlsplit(server).hostname or '') in ('attnd.app', 'www.attnd.app'):
+        sys.exit('Refused: the customer journey runs against dev only.')
+    key, api_key, token = os.getenv('JOURNEY_CI_KEY', ''), os.getenv('ATTND_API_KEY', ''), os.getenv('JOURNEY_RUN', '')
+    if not (key and api_key and token):
+        sys.exit('Set JOURNEY_CI_KEY, ATTND_API_KEY and JOURNEY_RUN.')
+    dry = os.getenv('JOURNEY_DRY_RUN', '') in ('1', 'true')
+    out = os.path.abspath(os.getenv('JOURNEY_OUT') or os.path.join(ROOT, 'build', 'journey'))
+    api = RunApi(server, key, token)
+    run = api.call('GET')
+    sim = DrySimulator(server, api_key) if dry else Simulator(os.environ['JOURNEY_DEVICE'], os.environ['JOURNEY_APP'])
+    J = Journey(api=api, att=AttendeeApi(server, api_key, f'{run["device_prefix"]}ios-check'), run=run, sim=sim,
+                out=out, dry=dry)
+    started = time.monotonic()
+    print(f'Run {token} on {server}{" (dry run)" if dry else ""}; waiting for the web participant\'s event')
+    with J.step('app.wait_event') as facts:
+        J.run = wait_for_event(J, float(os.getenv('JOURNEY_EVENT_TIMEOUT') or 45))
+        facts.update(code=J.run['event']['code'], event_id=J.run['event']['id'])
+    if J.run.get('event'):
+        J.att.join(J.run['event']['id'])
+        joins(J)
+        navigation(J)
+        pushes(J)
+        follow(J, float(os.getenv('JOURNEY_FOLLOW_TIMEOUT') or 60))
+    totals = summary(J, started)
+    # The participant-done mark the web participant waits for before after.health.
+    api.mark('participant.done', 'done' if not totals['failed'] else 'failed', {**totals, 'dry_run': dry})
+    print(f'{totals} → {out}/summary.md')
+    return 1 if totals['failed'] else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

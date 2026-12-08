@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# The customer journey's iOS participant on a Mac (attnd-web .github/workflows/journey.yml, job "iOS (simulator)";
+# attnd-web docs/system/journey.md → The iOS participant). Builds the app once for the simulator (Debug: the journey
+# probe, the static key, the dev server), boots the newest iPhone simulator, then runs scripts/ci/journey.py.
+#
+#   JOURNEY_RUN=<run> JOURNEY_CI_KEY=… ATTND_API_KEY=… scripts/ci/journey.sh
+#
+# Env: JOURNEY_RUN, JOURNEY_CI_KEY, ATTND_API_KEY (required); JOURNEY_SERVER (default https://dev.attnd.app; never
+# production); JOURNEY_OUT (default build/journey). Everything else: scripts/ci/journey.py.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+: "${JOURNEY_RUN:?JOURNEY_RUN is required}" "${JOURNEY_CI_KEY:?JOURNEY_CI_KEY is required}"
+: "${ATTND_API_KEY:?ATTND_API_KEY (the dev server static key) is required}"
+export JOURNEY_SERVER="${JOURNEY_SERVER:-https://dev.attnd.app}"
+host=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.urlsplit(sys.argv[1]).hostname or "")' "$JOURNEY_SERVER")
+case "$host" in attnd.app|www.attnd.app) echo "Refused: the customer journey runs against dev only" >&2; exit 1 ;; esac
+export JOURNEY_OUT="${JOURNEY_OUT:-$PWD/build/journey}"
+mkdir -p build "$JOURNEY_OUT"
+
+device=$(xcrun simctl list devices available -j | python3 -c '
+import json, re, sys
+best = None
+for runtime, devs in json.load(sys.stdin)["devices"].items():
+    m = re.search(r"iOS-(\d+)-(\d+)", runtime)
+    for d in devs if m else []:
+        ver = (int(m.group(1)), int(m.group(2)))
+        if re.match(r"iPhone \d+ Pro$", d["name"]) and (best is None or ver > best[0]):
+            best = (ver, d["udid"])
+print(best[1] if best else "")')
+[ -n "$device" ] || { echo "::error::No iPhone NN Pro simulator on this runner"; exit 1; }
+# Boot first: a cold boot takes most of the CPU, and xcodebuild waits for it anyway (scripts/ci/test.sh).
+xcrun simctl boot "$device" > /dev/null 2>&1 || true
+
+# The app (with its App Clip in AppClips/) for the simulator: unsigned, static key, dev server.
+xcodebuild build -project Attnd.xcodeproj -scheme Attnd -configuration Debug \
+  -destination "id=$device" -derivedDataPath build/JourneyDerivedData \
+  ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO ENABLE_DEBUG_DYLIB=NO \
+  ATTND_API_KEY="$ATTND_API_KEY" ATTND_SERVER="$host" -quiet 2>&1 | tee build/xcodebuild-journey.log
+python3 scripts/ci/warnings.py build/xcodebuild-journey.log "Journey build" || true
+export JOURNEY_APP="$PWD/build/JourneyDerivedData/Build/Products/Debug-iphonesimulator/Attnd.app"
+[ -d "$JOURNEY_APP" ] || { echo "::error::No Attnd.app was built"; exit 1; }
+
+xcrun simctl bootstatus "$device" -b > /dev/null
+xcrun simctl ui "$device" appearance light
+xcrun simctl status_bar "$device" override --time 9:41 --dataNetwork wifi --wifiMode active --batteryState charged \
+  --batteryLevel 100 > /dev/null 2>&1 || true
+export JOURNEY_DEVICE="$device"
+status=0
+python3 scripts/ci/journey.py || status=$?
+for b in com.arcu.Attnd com.arcu.Attnd.clip; do xcrun simctl uninstall "$device" "$b" 2>/dev/null || true; done
+exit "$status"

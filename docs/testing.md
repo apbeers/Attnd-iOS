@@ -27,3 +27,33 @@ bash scripts/ci/test.sh build && ATTND_IT_SERVER=dev.attnd.app ATTND_IT_KEY=<dev
 # or: TEST_RUNNER_ATTND_IT_SERVER=… TEST_RUNNER_ATTND_IT_KEY=… xcodebuild test … -only-testing:AttndTests/APIClientIntegrationTests
 ```
 In Xcode, put them in the scheme's Test environment locally (never commit a key). Device ids are `ci-ios-<run id>-<random>` and every test leaves the event. If the server's demo data changes, attnd-web's test of `load_demo_event` is the source of truth; update the three repos together.
+
+## Customer journey (iOS participant)
+
+attnd-web's **Customer journey** workflow (`journey.yml`, by hand only, dev only; attnd-web `docs/system/journey.md`)
+has an **iOS (simulator)** job that checks out this repo at the run's `ios_ref` and runs `scripts/ci/journey.sh`: a
+Debug simulator build (unsigned, static key, `ATTND_SERVER` = dev) on the newest `iPhone NN Pro` simulator, then
+`scripts/ci/journey.py` (stdlib Python) drives it with simctl as an attendee of the run the web participant made, and
+posts marks as participant `ios`. No UI test target: like the screenshots, the app is steered by launch arguments and
+reports what it shows itself (`JourneyProbe.swift`, Debug / Dev only, active only with `-AttndJourneyDevicePrefix
+ci-journey-<run>-`): after each bundle applied, link, push and screen it writes `attnd-journey.json` to its Documents
+folder (event, content version, tabs, theme, places, items, updates, My schedule, pushes received, the screen opened).
+
+| Step (participant `ios`) | What |
+|---|---|
+| `app.wait_event` | Polls the run until the web participant names its event (`JOURNEY_EVENT_TIMEOUT`, 45 min) |
+| `app.qr_payload` | The run's QR image (the run API's qr.png) decoded with Core Image (`scripts/ci/journey_qr.swift`) = `links.qr` |
+| `app.clip.invocation` | The App Clip launched with `_XCAppClipURL` = the universal link; **skipped** when the simulator doesn't hand it over (it works from Xcode's run action only) |
+| `app.clip.join` | The App Clip joins from the QR payload (the scanner's path: `DeepLink.eventCode(fromScanned:)`), device `…-ios-clip-…` |
+| `app.join.universal` | `simctl openurl` the universal link; **skipped** when Safari gets it (an unsigned simulator build has no associated domains) |
+| `app.join.qr`, `app.join.scheme` | A fresh install joins from the QR payload; another from `attnd://join/<CODE>` (must pass) |
+| `app.home` … `app.updates`, `app.details.place` / `.item`, `app.heart`, `app.my_schedule`, `app.assistant` | One relaunch per screen (`-AttndJourneyScreen`); each must show what the attendees' bundle says (same places, items, updates, start times); the heart adds the next item to My schedule and it is still there after a relaunch; Ask Attnd is **skipped** without the on-device model |
+| `app.push.content_updated`, `app.push.notification` | `simctl push` a silent `content_updated` (must reach `handlePush`) and an alert (**skipped** when iOS doesn't hand it over without notification permission, which simctl can't grant) |
+| `console.*` (the web participant's names) | After each web console step is `done`: a `content_updated` push with the bundle's version (else the relaunch's foreground refresh), the step's screen, the app equal to the bundle, plus the step's own check (the draft place never shows, the new place / pin, the moved item, the theme colour, the Places tab gone, each update and its priority); a step a later web step already changed again is marked `superseded` |
+| `participant.done` | Last mark (`done` / `failed`, with the totals): the web participant waits for it before `after.health` |
+
+Screenshots per step (screens/NN-<step>.png), results.json and summary.md go to `JOURNEY_OUT` (artifact
+`journey-ios-<run>`). `JOURNEY_DRY_RUN=1 python3 scripts/ci/journey.py` runs on Linux against a real dev run with a
+stand-in "app" made from the attendees' API (it checks the script, the run API and the marks, not the app). Not
+covered on a simulator (phase 4, a device): Universal Links and the App Clip card, real APNs, notification permission,
+the Live Activity, offline.

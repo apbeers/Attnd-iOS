@@ -374,6 +374,10 @@ final class AppState {
     /// The last prefetch left something missing (e.g. offline); retried after a successful refresh.
     @ObservationIgnored private var imagesIncomplete = false
     @ObservationIgnored private var hasAppliedDefaultTab = false
+    /// The customer journey (JourneyProbe.swift, Debug / Dev only): the run's device prefix and what
+    /// the probe reports besides the content (links, pushes, the screen opened).
+    private let journeyPrefix: String?
+    @ObservationIgnored private var journeyNotes = JourneyProbe.Notes()
     /// A notification tap that arrived before its event finished loading (cold launch).
     @ObservationIgnored private var pendingNotificationsEventId: Int?
     @ObservationIgnored private var inflightRefresh: (eventId: Int, token: UUID, task: Task<Void, Never>)?
@@ -404,15 +408,24 @@ final class AppState {
         usage.attachPerfMetrics()
         let defaults = UserDefaults.standard
         // The device id survives a reinstall through the Keychain (this phone only; DeviceIdentity).
-        // Screenshot mode leaves the Keychain alone.
+        // Screenshot mode and the customer journey leave the Keychain alone.
+        let journey = JourneyProbe.launchPrefix()
+        journeyPrefix = journey
         let identity = DeviceIdentity.resolve(
             defaults: defaults.string(forKey: Keys.deviceId),
-            keychain: ScreenshotMode.isActive ? nil : KeychainHelper.read(key: DeviceIdentity.keychainKey),
+            keychain: ScreenshotMode.isActive || journey != nil ? nil : KeychainHelper.read(key: DeviceIdentity.keychainKey),
             make: { UUID().uuidString })
-        deviceId = identity.id
-        if identity.saveDefaults { defaults.set(identity.id, forKey: Keys.deviceId) }
-        if identity.saveKeychain && !ScreenshotMode.isActive {
-            KeychainHelper.save(key: DeviceIdentity.keychainKey, value: identity.id)
+        if let journey {
+            // The run's device prefix (`ci-journey-<run>-`): the server never counts or pushes to it.
+            deviceId = JourneyProbe.deviceId(stored: identity.id, prefix: journey, appClip: JourneyProbe.isAppClip,
+                                             make: { UUID().uuidString })
+            defaults.set(deviceId, forKey: Keys.deviceId)
+        } else {
+            deviceId = identity.id
+            if identity.saveDefaults { defaults.set(identity.id, forKey: Keys.deviceId) }
+            if identity.saveKeychain && !ScreenshotMode.isActive {
+                KeychainHelper.save(key: DeviceIdentity.keychainKey, value: identity.id)
+            }
         }
         // Screenshot mode: no blue dot and no push (property observers don't run in init,
         // so the stored preferences are left untouched).
@@ -544,6 +557,9 @@ final class AppState {
             return
         }
         #endif
+        if journeyPrefix != nil {
+            Task { await self.runJourney() }
+        }
         Task { await syncDevice() }
         Task { await checkForUpdate() }
         Task { await sendPendingLeaves() }
@@ -1129,6 +1145,7 @@ final class AppState {
         refreshDerivedPlan()
         assistant.refreshLive()
         liveFollowNeedsUpdate()
+        writeJourneyState("bundle")
     }
 
     /// The search index is built off the main actor (main-thread audit, batch 7: thousands of
@@ -1275,6 +1292,7 @@ final class AppState {
         let now = Date()
         if let last = lastDeepLink, last.url == url, now.timeIntervalSince(last.at) < 5 { return }
         lastDeepLink = (url, now)
+        if journeyPrefix != nil { journeyNotes.lastLink = url.absoluteString }
         // A link that launched the app: the saved event first, so a link to the event already
         // joined works offline (`join(code:)` needs no lookup then).
         await restoreSavedEventIfNeeded()
@@ -1440,6 +1458,11 @@ final class AppState {
     @discardableResult
     func handlePush(_ payload: PushPayload, opened: Bool) async -> Bool {
         let received = ContinuousClock.now
+        if journeyPrefix != nil {
+            journeyNotes.note(JourneyProbe.Push(kind: payload.kindName, eventId: payload.eventId,
+                                                contentVersion: payload.contentVersion, at: JourneyProbe.timestamp(.now)))
+            writeJourneyState("push")
+        }
         AppLog.info(opened ? .pushOpened : .pushReceived, "Push \(payload.kindName)\(opened ? " opened" : "")", {
             var fields: LogFields = ["type": .string(payload.kindName)]
             if let version = payload.contentVersion { fields["content_version"] = .int(version) }
@@ -2245,6 +2268,103 @@ enum LayoutAudit {
 
 private extension String {
     var nilIfEmptyAudit: String? { isEmpty ? nil : self }
+}
+
+// MARK: - Customer journey (JourneyProbe.swift)
+
+extension AppState {
+    /// Writes what the app shows for the journey runner (nothing outside a journey).
+    fileprivate func writeJourneyState(_ reason: String) {
+        guard journeyPrefix != nil else { return }
+        let layout = tabLayout
+        var state = JourneyProbe.State(reason: reason, writtenAt: JourneyProbe.timestamp(.now),
+                                       launch: JourneyProbe.argument(JourneyProbe.launchKey), deviceId: deviceId,
+                                       appClip: JourneyProbe.isAppClip)
+        if let event = currentEvent, hasAppliedDefaultTab {
+            state.event = JourneyProbe.EventInfo(id: event.id, code: event.eventCode, name: event.name,
+                                                 timeZone: event.timeZoneIdentifier)
+            state.contentVersion = contentVersion ?? event.contentVersion
+            state.tabs = layout.tabs.map(\.rawValue)
+            state.defaultTab = layout.defaultTab.rawValue
+            state.selectedTab = selectedTab.rawValue
+            state.themeLightPrimary = event.theme?.light?.primary
+            state.locations = locations.map(JourneyProbe.place)
+            state.schedule = schedule.map(JourneyProbe.item)
+            state.notifications = notifications.map(JourneyProbe.note)
+            state.myScheduleItems = mySchedule.itemIds.sorted()
+        }
+        state.sheet = presentedSheet?.rawValue
+        state.pendingTour = pendingTour
+        state.hasAssistant = hasAssistant
+        state.assistantOpen = assistant.pageOpen
+        state.screen = journeyNotes.screen
+        state.screenError = journeyNotes.screenError
+        state.lastLink = journeyNotes.lastLink
+        state.pushes = journeyNotes.pushes
+        JourneyProbe.write(state)
+    }
+
+    /// The runner's launch arguments: a scanned QR payload to join (the scanner's path), then a screen to open.
+    fileprivate func runJourney() async {
+        writeJourneyState("launch")
+        if let scanned = JourneyProbe.argument(JourneyProbe.scannedKey) {
+            if let code = DeepLink.eventCode(fromScanned: scanned) {
+                _ = await join(code: code, via: "qr", previewToken: DeepLink.previewToken(fromScanned: scanned))
+            } else {
+                journeyNotes.screenError = "QR payload not recognised"
+            }
+            writeJourneyState("scanned")
+        }
+        guard let screen = JourneyProbe.argument(JourneyProbe.screenKey) else { return }
+        // The saved event is restored and refreshed by the normal launch; wait for it to be shown.
+        var waited = 0
+        while !(hasAppliedDefaultTab && currentEvent != nil), waited < 90 {
+            try? await Task.sleep(for: .seconds(1))
+            waited += 1
+        }
+        journeyNotes.screenError = openJourneyScreen(screen)
+        // Give SwiftUI time to show it before the runner takes the screenshot.
+        try? await Task.sleep(for: .seconds(2))
+        journeyNotes.screen = screen
+        writeJourneyState("screen")
+    }
+
+    /// Opens one screen the way a person would get there; returns why it couldn't (nil: opened).
+    private func openJourneyScreen(_ screen: String) -> String? {
+        guard let bundle = currentBundle else { return "no event shown" }
+        pendingTour = false
+        presentedSheet = nil
+        if assistant.pageOpen { assistant.closePage() }
+        let tabs: [String: EventTab] = ["home": .home, "map": .map, "places": .locations, "schedule": .schedule,
+                                        "my-schedule": .schedule, "updates": .notifications]
+        if let tab = tabs[screen] {
+            return select(tab) ? nil : "\(tab.rawValue) isn't one of the event's tabs"
+        }
+        switch screen {
+        case "place":
+            guard let place = bundle.locations.first else { return "no place" }
+            navigate(to: .location(place.id))
+        case "item":
+            guard let item = bundle.schedule.first else { return "no schedule item" }
+            navigate(to: .scheduleItem(item.id))
+        case "heart":
+            // The heart on the first upcoming item (else the first), then My schedule (the Schedule tab's first section).
+            let now = Date.now
+            guard let item = bundle.schedule.first(where: { ($0.startTime ?? .distantPast) > now }) ?? bundle.schedule.first
+            else { return "no schedule item" }
+            if !isInSchedule(.scheduleItem(item.id)) { setHeart(true, for: .scheduleItem(item.id)) }
+            _ = select(.schedule)
+            return isInSchedule(.scheduleItem(item.id)) ? nil : "the heart didn't add \(item.id)"
+        case "assistant":
+            guard hasAssistant else { return "unavailable: no on-device model on this simulator" }
+            openPlanPage()
+        case "options":
+            presentedSheet = .options
+        default:
+            return "unknown screen \(screen)"
+        }
+        return nil
+    }
 }
 
 extension AppState {

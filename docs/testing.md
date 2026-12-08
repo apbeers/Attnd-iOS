@@ -42,11 +42,11 @@ folder (event, content version, tabs, theme, places, items, updates, My schedule
 | Step (participant `ios`) | What |
 |---|---|
 | `app.wait_event` | Polls the run until the web participant names its event (`JOURNEY_EVENT_TIMEOUT`, 45 min) |
-| `app.qr_payload` | The run's QR image (the run API's qr.png) decoded with Core Image (`scripts/ci/journey_qr.swift`) = `links.qr` |
+| `app.qr_payload` | The run's QR image (the run API's qr.png) decoded with Core Image (`scripts/ci/journey_qr.swift`, compiled by journey.sh beside the app build) = `links.qr` |
 | `app.clip.invocation` | The App Clip launched with `_XCAppClipURL` = the universal link; **skipped** when the simulator doesn't hand it over (it works from Xcode's run action only) |
 | `app.clip.join` | The App Clip joins from the QR payload (the scanner's path: `DeepLink.eventCode(fromScanned:)`), device `…-ios-clip-…` |
 | `app.join.universal` | `simctl openurl` the universal link; **skipped** when Safari gets it (an unsigned simulator build has no associated domains) |
-| `app.join.qr`, `app.join.scheme` | A fresh install joins from the QR payload; another from `attnd://join/<CODE>` (must pass) |
+| `app.join.qr`, `app.join.scheme` | A fresh install joins from the QR payload; another from `attnd://join/<CODE>` (must pass): `simctl openurl` first, and when iOS doesn't hand the link over within 20 s (the simulator's "Open in Attnd?" confirmation; screenshot scheme-openurl.png) the same link as `-AttndJourneyOpenURL`, through the scene's own handler (`AppState.handleOpenURL`); fact `route` says which |
 | `app.home` … `app.updates`, `app.details.place` / `.item`, `app.heart`, `app.my_schedule`, `app.assistant` | One relaunch per screen (`-AttndJourneyScreen`); each must show what the attendees' bundle says (same places, items, updates, start times); the heart adds the next item to My schedule and it is still there after a relaunch; Ask Attnd is **skipped** without the on-device model |
 | `app.push.content_updated`, `app.push.notification` | `simctl push` a silent `content_updated` (must reach `handlePush`) and an alert (**skipped** when iOS doesn't hand it over without notification permission, which simctl can't grant) |
 | `console.*` (the web participant's names, `lib.APP_CHECKED`) | After each web console step is `done` (its mark's detail names the place, item, event-local time, words, title, colour or hidden tab): a `content_updated` push with the bundle's version (else the relaunch's foreground refresh), the step's screen, the app equal to the bundle, plus the step's own check (the draft place never shows, the new place / pin, the moved item, the theme colour, the Places tab gone, each update and its priority); a step a later web step already changed again is marked `superseded`; when the web participant skips `apps.ready` (this phone was late) the console checks are left out |
@@ -54,7 +54,8 @@ folder (event, content version, tabs, theme, places, items, updates, My schedule
 | `participant.done` | Last mark (`done` / `failed`, with the totals): the web participant waits for it before `after.health` |
 
 Screenshots per step (screens/NN-<step>.png), results.json and summary.md go to `JOURNEY_OUT` (artifact
-`journey-ios-<run>`). `JOURNEY_DRY_RUN=1 python3 scripts/ci/journey.py` runs on Linux against a real dev run with a
+`journey-ios-<run>`). journey.yml keeps Xcode's compilation cache between runs (`COMPILATION_CACHE_DIR`, as
+ios.yml does). `JOURNEY_DRY_RUN=1 python3 scripts/ci/journey.py` runs on Linux against a real dev run with a
 stand-in "app" made from the attendees' API (it checks the script, the run API and the marks, not the app). Not
 covered on a simulator (phase 4, a device): Universal Links and the App Clip card, real APNs, notification permission,
 the Live Activity, offline.

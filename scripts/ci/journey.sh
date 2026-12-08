@@ -6,7 +6,8 @@
 #   JOURNEY_RUN=<run> JOURNEY_CI_KEY=… ATTND_API_KEY=… scripts/ci/journey.sh
 #
 # Env: JOURNEY_RUN, JOURNEY_CI_KEY, ATTND_API_KEY (required); JOURNEY_SERVER (default https://dev.attnd.app; never
-# production); JOURNEY_OUT (default build/journey). Everything else: scripts/ci/journey.py.
+# production); JOURNEY_OUT (default build/journey); COMPILATION_CACHE_DIR (optional: Xcode's compilation cache, kept
+# between runs by journey.yml as in ios.yml). Everything else: scripts/ci/journey.py.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${JOURNEY_RUN:?JOURNEY_RUN is required}" "${JOURNEY_CI_KEY:?JOURNEY_CI_KEY is required}"
@@ -31,14 +32,23 @@ print(best[1] if best else "")')
 # Boot first: a cold boot takes most of the CPU, and xcodebuild waits for it anyway (scripts/ci/test.sh).
 xcrun simctl boot "$device" > /dev/null 2>&1 || true
 
+# The QR decoder, compiled beside the build (interpreting it with `xcrun swift` takes ~1 min at app.qr_payload).
+(xcrun swiftc -O scripts/ci/journey_qr.swift -o build/journey_qr > build/journey_qr.log 2>&1 || true) &
+qr_pid=$!
+cache=()
+if [ -n "${COMPILATION_CACHE_DIR:-}" ]; then
+  cache=(COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$PWD/$COMPILATION_CACHE_DIR")
+fi
 # The app (with its App Clip in AppClips/) for the simulator: unsigned, static key, dev server.
 xcodebuild build -project Attnd.xcodeproj -scheme Attnd -configuration Debug \
   -destination "id=$device" -derivedDataPath build/JourneyDerivedData \
   ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO ENABLE_DEBUG_DYLIB=NO \
-  ATTND_API_KEY="$ATTND_API_KEY" ATTND_SERVER="$host" -quiet 2>&1 | tee build/xcodebuild-journey.log
+  ATTND_API_KEY="$ATTND_API_KEY" ATTND_SERVER="$host" ${cache[@]+"${cache[@]}"} -quiet 2>&1 | tee build/xcodebuild-journey.log
 python3 scripts/ci/warnings.py build/xcodebuild-journey.log "Journey build" || true
 export JOURNEY_APP="$PWD/build/JourneyDerivedData/Build/Products/Debug-iphonesimulator/Attnd.app"
 [ -d "$JOURNEY_APP" ] || { echo "::error::No Attnd.app was built"; exit 1; }
+wait "$qr_pid" || true
+[ -x build/journey_qr ] && export JOURNEY_QR_BIN="$PWD/build/journey_qr"
 
 xcrun simctl bootstatus "$device" -b > /dev/null
 xcrun simctl ui "$device" appearance light

@@ -8,9 +8,11 @@ import Foundation
 /// what the app shows to `Documents/attnd-journey.json` after each bundle applied, link, push and
 /// screen, and opens the screens the runner asks for (`AppState.runJourney`).
 enum JourneyProbe {
-    /// Launch arguments only (never stored): the screen to open, a scanned QR payload to join, the launch's id.
+    /// Launch arguments only (never stored): the screen to open, a scanned QR payload to join, a URL to open
+    /// as the scene would, the launch's id.
     static let screenKey = "AttndJourneyScreen"
     static let scannedKey = "AttndJourneyScanned"
+    static let openURLKey = "AttndJourneyOpenURL"
     static let launchKey = "AttndJourneyLaunch"
     static let stateFileName = "attnd-journey.json"
 

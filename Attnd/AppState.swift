@@ -1287,12 +1287,29 @@ final class AppState {
     /// invocations). A shared plan link joins its event, then (readable payload)
     /// keeps the plan in `pendingSharedPlan` for the assistant. On failure the user stays where
     /// they are.
+    /// A URL the scene was opened with (`onOpenURL`): Universal Links, the website's `attnd://` button
+    /// (the app only) and Live Activity links (`attnd-live://`).
+    func handleOpenURL(_ url: URL) async {
+        if url.scheme == "https" || url.scheme == "http" {
+            await handleDeepLink(url)
+        } else if url.scheme?.lowercased() == "attnd" {
+            if let link = DeepLink.httpsURL(fromAppScheme: url) {
+                await handleDeepLink(link)
+            }
+        } else {
+            await openLiveActivityLink(url)
+        }
+    }
+
     func handleDeepLink(_ url: URL) async {
         // The same link can arrive twice (onOpenURL and onContinueUserActivity): handle it once.
         let now = Date()
         if let last = lastDeepLink, last.url == url, now.timeIntervalSince(last.at) < 5 { return }
         lastDeepLink = (url, now)
-        if journeyPrefix != nil { journeyNotes.lastLink = url.absoluteString }
+        if journeyPrefix != nil {
+            journeyNotes.lastLink = url.absoluteString
+            writeJourneyState("link")
+        }
         // A link that launched the app: the saved event first, so a link to the event already
         // joined works offline (`join(code:)` needs no lookup then).
         await restoreSavedEventIfNeeded()
@@ -2314,6 +2331,12 @@ extension AppState {
                 journeyNotes.screenError = "QR payload not recognised"
             }
             writeJourneyState("scanned")
+        }
+        // A link handed over as an argument takes the scene's own path (`handleOpenURL`), for when the
+        // simulator holds `simctl openurl` behind its "Open in Attnd?" confirmation.
+        if let raw = JourneyProbe.argument(JourneyProbe.openURLKey), let url = URL(string: raw) {
+            await handleOpenURL(url)
+            writeJourneyState("opened")
         }
         guard let screen = JourneyProbe.argument(JourneyProbe.screenKey) else { return }
         // The saved event is restored and refreshed by the normal launch; wait for it to be shown.

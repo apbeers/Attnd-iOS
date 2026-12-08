@@ -76,7 +76,7 @@ the App Store screenshot's activity (below).
   (`com.apple.developer.usernotifications.time-sensitive`) is in `Attnd.entitlements` only (not the clip's: unverified
   that App Clip App IDs offer it; without it the clip's alerts arrive as active); the urgent alert push uses
   `interruption-level: time-sensitive`.
-- **Links**: scheme `attnd-live` (`CFBundleURLTypes`), routed by `AttndApp.onOpenURL` →
+- **Links**: scheme `attnd-live` (`CFBundleURLTypes`), routed by `AttndApp.onOpenURL` (`AppState.handleOpenURL`) →
   `AppState.openLiveActivityLink`; a timed place opens `place/<id>`; `attnd-live://event/<id>/plan` opens Ask Attnd
   (the Schedule tab without the model). Buttons are `LiveActivityIntent`s, on the Lock Screen and the expanded Dynamic
   Island only (compact / minimal are tap-to-open): Skip and Map (per `buttons`), Dismiss (urgent). Skips are stored in

@@ -306,8 +306,9 @@ class DrySimulator:
         self.device[bundle] = self.device.get(bundle) or f'{prefix}ios-{"clip-" if bundle == CLIP_ID else ""}dry'
         args = list(args)
         self.pending[bundle] = {'launch': str(self.launches)}
-        if '-AttndJourneyScanned' in args:
-            self._join(bundle, args[args.index('-AttndJourneyScanned') + 1])
+        for key in ('-AttndJourneyScanned', '-AttndJourneyOpenURL'):
+            if key in args:
+                self._join(bundle, args[args.index(key) + 1])
         if '-AttndJourneyScreen' in args:
             self.pending[bundle]['screen'] = args[args.index('-AttndJourneyScreen') + 1]
         return str(self.launches)
@@ -425,8 +426,11 @@ def decode_qr(J, png):
     """The QR's payload: CoreImage on macOS (scripts/ci/journey_qr.swift); a dry run takes the universal link."""
     if J.dry:
         return J.run['event']['links']['qr']
-    res = subprocess.run(['xcrun', 'swift', os.path.join(ROOT, 'scripts/ci/journey_qr.swift'), png],
-                         capture_output=True, text=True, timeout=300)
+    # journey.sh compiles the decoder while the app builds (JOURNEY_QR_BIN); interpreting it takes ~1 min.
+    binary = os.environ.get('JOURNEY_QR_BIN', '')
+    cmd = [binary, png] if binary and os.access(binary, os.X_OK) else \
+        ['xcrun', 'swift', os.path.join(ROOT, 'scripts/ci/journey_qr.swift'), png]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     if res.returncode:
         raise AssertionError(f'QR decode failed: {res.stderr.strip()[:300]}')
     return res.stdout.strip()
@@ -453,7 +457,7 @@ def joins(J):
         # _XCAppClipURL is how Xcode hands a clip its invocation URL when it runs one on a simulator.
         J.launched(CLIP_ID, env={'_XCAppClipURL': links['universal']})
         try:
-            st = J.wait(CLIP_ID, J.joined, 'the invocation URL', 40)
+            st = J.wait(CLIP_ID, J.joined, 'the invocation URL', 15)
         except AssertionError:
             raise Skip('the simulator gave the App Clip no invocation URL (_XCAppClipURL works only from Xcode\'s run '
                        'action; Local Experiences need Settings by hand): a device checks it in phase 4')
@@ -475,7 +479,7 @@ def joins(J):
         J.launched(APP_ID)
         J.sim.openurl(links['universal'])
         try:
-            st = J.wait(APP_ID, J.joined, 'universal link', 40)
+            st = J.wait(APP_ID, J.joined, 'universal link', 15)
         except AssertionError:
             raise Skip('iOS opened the link in Safari: Universal Links need a team-signed build with the associated '
                        'domains (the simulator build is unsigned); a device checks it in phase 4')
@@ -491,7 +495,18 @@ def joins(J):
         J.sim.fresh(APP_ID)
         J.launched(APP_ID)
         J.sim.openurl(links['scheme'])
-        st = J.wait(APP_ID, J.joined, f'{links["scheme"]} didn\'t open {code}', 60)
+        try:
+            st = J.wait(APP_ID, J.joined, f'{links["scheme"]} didn\'t open {code}', 20)
+            facts['route'] = 'simctl openurl'
+        except AssertionError:
+            if (J.sim.state(APP_ID) or {}).get('last_link'):
+                raise  # the app got the link and didn't join: the app's fault
+            # iOS didn't hand the link over (the simulator asks "Open in Attnd?" for a custom scheme and
+            # nothing taps it): the screen as it was, then the same link through the scene's own handler.
+            J.sim.screenshot(os.path.join(J.out, 'scheme-openurl.png'))
+            J.launched(APP_ID, ['-AttndJourneyOpenURL', links['scheme']])
+            st = J.wait(APP_ID, J.joined, f'{links["scheme"]} (as the scene\'s URL) didn\'t open {code}', 60)
+            facts['route'] = 'launch argument (simctl openurl not delivered)'
         facts.update(device=st['device_id'], places=len(st['locations']), items=len(st['schedule']),
                      pending_tour=bool(st.get('pending_tour')))
     # Whatever happened above, the app is in the event for the rest (the scanned path needs no signing).
@@ -621,7 +636,7 @@ def follow(J, minutes):
                     facts['superseded'] = True  # a later web step changed it again before the app looked
         if finished or data.get('status') not in ('running', None):
             return
-        time.sleep(5)
+        time.sleep(2)
     print(f'Stopped following after {minutes} min')
 
 

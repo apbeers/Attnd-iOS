@@ -873,9 +873,16 @@ def live_check(J, m):
             st = J.wait(APP_ID, lambda s: set(ids) <= set(s.get('my_schedule_items', [])),
                         'both live items in My schedule', 20)
         elif step == 'live.item_move':
-            want = f'moved|{d.get("item")}|'
-            st = J.wait(APP_ID, lambda s: any(c.startswith(want) and _local_hhmm(c.split('|')[2], zone) == d.get('local_start')
-                                              for c in s.get('organizer_changes', [])), f'"{d.get("item")} moved"', 30)
+            want, mine = f'moved|{d.get("item")}|', f'|{d.get("item")}'
+            try:
+                st = J.wait(APP_ID, lambda s: any(c.startswith(want) and _local_hhmm(c.split('|')[2], zone) == d.get('local_start')
+                                                  for c in s.get('organizer_changes', [])), f'"{d.get("item")} moved"', 30)
+            except AssertionError:  # once more after a relaunch (its foreground refresh), with what the app had
+                st, facts['refreshed_by'] = J.open_screen('schedule', relaunch=True), 'relaunch'
+                st = J.wait(APP_ID, lambda s: any(c.startswith(want) and _local_hhmm(c.split('|')[2], zone) == d.get('local_start')
+                                                  for c in s.get('organizer_changes', [])),
+                            f'"{d.get("item")} moved" (organizer changes: '
+                            f'{[c for c in (J.sim.state(APP_ID) or {}).get("organizer_changes", []) if mine in c]})', 30)
         elif step == 'live.item_cancel':
             st = J.wait(APP_ID, lambda s: f'cancelled|{d.get("item")}' in s.get('organizer_changes', []),
                         f'"{d.get("item")} was cancelled"', 30)

@@ -60,11 +60,12 @@ Mac's network); the screen `heart:<id>` hearts one item.
 | `app.ready` | Posted right after the joins, once the app is in the event: from then on the web participant (`JOURNEY_APPS` with `ios`) waits for this participant's mark on each edit (180 s); it starts the edits with whichever phone is ready first |
 | `participant.done` | Last mark (`done` / `failed`, with the totals): the web participant waits for it before `after.health` |
 
-Screenshots per step (screens/NN-<step>.png, taken in the background, at most two at a time), results.json and
+Screenshots per step (screens/NN-<step>.png, taken in the background while the step's marks go out; the next simctl call waits for it:
+a screenshot alongside other simctl calls stalled CoreSimulator, `get_app_container` up to 120 s), results.json and
 summary.md go to `JOURNEY_OUT` (artifact `journey-ios-<run>`); each step's `reached` mark goes out from a worker
-thread (its final mark waits for it), so a step no longer waits ~3–4 s for those. journey.sh builds for the generic
-simulator destination while the simulator boots (with the booted device as destination, xcodebuild waited for the
-boot before planning) and prints when the boot and the build finished. journey.yml keeps Xcode's compilation cache between runs (`COMPILATION_CACHE_DIR`, as
+thread (its final mark waits for it), so a step no longer waits ~3–4 s for those. journey.sh prints when the simulator
+booted and the build finished (building for the generic destination during the boot was slower: the warm build
+needs the CPU the boot takes). journey.yml keeps Xcode's compilation cache between runs (`COMPILATION_CACHE_DIR`, as
 ios.yml does). A simctl call that doesn't answer fails its step, not the participant; anything that still stops the
 script posts `app.ready` failed and `participant.done`, so the web participant doesn't wait out its timeouts. Once
 simctl refuses the silent push (CI simulators answer UNErrorDomain 1401), the console steps refresh by relaunch only.

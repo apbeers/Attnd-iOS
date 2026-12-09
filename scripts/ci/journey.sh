@@ -29,8 +29,9 @@ for runtime, devs in json.load(sys.stdin)["devices"].items():
             best = (ver, d["udid"])
 print(best[1] if best else "")')
 [ -n "$device" ] || { echo "::error::No iPhone NN Pro simulator on this runner"; exit 1; }
-# Boot first: a cold boot takes most of the CPU. The build goes to the generic simulator destination, so xcodebuild
-# plans and compiles while the simulator boots (with `-destination id=` it waited for the boot, ~4–5 min, first).
+# Boot first: a cold boot takes most of the CPU, and xcodebuild waits for it anyway (scripts/ci/test.sh). Building for
+# the generic simulator destination meanwhile was slower (Dec 9, 2026: boot 5:19, the build under it 8:00, vs ~6:20
+# boot + build in turn): the warm build needs the CPU the boot takes.
 echo "$(date +%T) booting the simulator"
 xcrun simctl boot "$device" > /dev/null 2>&1 || true
 (xcrun simctl bootstatus "$device" -b > /dev/null 2>&1; echo "$(date +%T) simulator booted") &
@@ -50,7 +51,7 @@ signed=(CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual CODE_SIGNING_ALLOWED=YES DEV
 unsigned=(CODE_SIGNING_ALLOWED=NO)
 build() {
   xcodebuild build -project Attnd.xcodeproj -scheme Attnd -configuration Debug \
-    -destination 'generic/platform=iOS Simulator' -derivedDataPath build/JourneyDerivedData \
+    -destination "id=$device" -derivedDataPath build/JourneyDerivedData \
     ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES "$@" COMPILER_INDEX_STORE_ENABLE=NO ENABLE_DEBUG_DYLIB=NO \
     ATTND_API_KEY="$ATTND_API_KEY" ATTND_SERVER="$host" ${cache[@]+"${cache[@]}"} -quiet 2>&1 | tee -a build/xcodebuild-journey.log
 }

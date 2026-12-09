@@ -259,6 +259,7 @@ class Simulator:
         self.clip = clips[0] if clips else ''
 
     def simctl(self, *args, env=None, check=True, timeout=120):
+        self.screenshots_done()  # one simctl call at a time (CoreSimulator stalled with a screenshot alongside)
         started = time.monotonic()
         try:
             res = subprocess.run(['xcrun', 'simctl', *args], capture_output=True, text=True, timeout=timeout,
@@ -338,12 +339,10 @@ class Simulator:
             os.remove(f.name)
 
     def screenshot(self, path, wait=True):
-        """The screen as a PNG; `wait=False`: started in the background (~2–3 s each that a step no longer waits
-        for), finished by `screenshots_done`."""
+        """The screen as a PNG; `wait=False`: started in the background while the step's marks go out and the next
+        step starts, finished before the next simctl call (`screenshots_done`)."""
         if not wait:
-            self.shots = [p for p in getattr(self, 'shots', []) if p.poll() is None]
-            if len(self.shots) >= 2:  # at most two at a time
-                self._finish(self.shots.pop(0))
+            self.screenshots_done()
             self.shots.append(subprocess.Popen(['xcrun', 'simctl', 'io', self.udid, 'screenshot', '--type=png', path],
                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
             return True
@@ -361,9 +360,9 @@ class Simulator:
             proc.kill()
 
     def screenshots_done(self):
-        for proc in getattr(self, 'shots', []):
+        shots, self.shots = getattr(self, 'shots', []), []
+        for proc in shots:
             self._finish(proc)
-        self.shots = []
 
 
 class DrySimulator:

@@ -28,6 +28,7 @@ enum LogEvent: String, CaseIterable, Sendable {
     case lifecycleBackground = "lifecycle.background"
     case lifecycleCrash = "lifecycle.crash"
     case lifecycleDeepLink = "lifecycle.deep_link"
+    case lifecycleJourneyMark = "lifecycle.journey_mark"
     case lifecycleEventJoined = "lifecycle.event.joined"
     case lifecycleEventLeft = "lifecycle.event.left"
     case lifecycleExitReason = "lifecycle.exit_reason"
@@ -158,6 +159,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .lifecycleBackground: return .lifecycle
         case .lifecycleCrash: return .lifecycle
         case .lifecycleDeepLink: return .lifecycle
+        case .lifecycleJourneyMark: return .lifecycle
         case .lifecycleEventJoined: return .lifecycle
         case .lifecycleEventLeft: return .lifecycle
         case .lifecycleExitReason: return .lifecycle
@@ -289,6 +291,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .lifecycleBackground: return .info
         case .lifecycleCrash: return .fault
         case .lifecycleDeepLink: return .info
+        case .lifecycleJourneyMark: return .info
         case .lifecycleEventJoined: return .notice
         case .lifecycleEventLeft: return .notice
         case .lifecycleExitReason: return .notice
@@ -421,6 +424,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .lifecycleBackground: return []
         case .lifecycleCrash: return ["kind"]
         case .lifecycleDeepLink: return ["kind"]
+        case .lifecycleJourneyMark: return ["step", "status"]
         case .lifecycleEventJoined: return ["event_id"]
         case .lifecycleEventLeft: return ["event_id"]
         case .lifecycleExitReason: return ["reason"]
@@ -552,6 +556,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .lifecycleBackground: return ["fg_s"]
         case .lifecycleCrash: return ["kind", "report_id", "reason"]
         case .lifecycleDeepLink: return ["kind", "target"]
+        case .lifecycleJourneyMark: return ["step", "status", "http", "error"]
         case .lifecycleEventJoined: return ["event_id", "via"]
         case .lifecycleEventLeft: return ["event_id", "reason"]
         case .lifecycleExitReason: return ["reason", "status", "importance"]

@@ -32,12 +32,17 @@ In Xcode, put them in the scheme's Test environment locally (never commit a key)
 
 attnd-web's **Customer journey** workflow (`journey.yml`, by hand only, dev only; attnd-web `docs/system/journey.md`)
 has an **iOS (simulator)** job that checks out this repo at the run's `ios_ref` and runs `scripts/ci/journey.sh`: a
-Debug simulator build (unsigned, static key, `ATTND_SERVER` = dev) on the newest `iPhone NN Pro` simulator, then
+Debug simulator build (signed ad hoc so it carries the app's entitlements, `aps-environment` included; unsigned when
+that build fails or `JOURNEY_SIGN_SIMULATOR=0`; static key, `ATTND_SERVER` = dev) on the newest `iPhone NN Pro` simulator, then
 `scripts/ci/journey.py` (stdlib Python) drives it with simctl as an attendee of the run the web participant made, and
 posts marks as participant `ios`. No UI test target: like the screenshots, the app is steered by launch arguments and
 reports what it shows itself (`JourneyProbe.swift`, Debug / Dev only, active only with `-AttndJourneyDevicePrefix
 ci-journey-<run>-`): after each bundle applied, link, push and screen it writes `attnd-journey.json` to its Documents
-folder (event, content version, tabs, theme, places, items, updates, My schedule, pushes received, the screen opened).
+folder (event, content version, tabs, theme, places, items, updates, My schedule, pushes received, the screen opened;
+phase 4: `push_registration` (`token` / `failed: <domain> <code>`), `offline`, `organizer_changes`
+(`moved|<name>|<start>`, `cancelled|<name>`), `live_activity` (now, next, urgent, whether it has a push token)).
+`-AttndJourneyOffline 1` makes `APIClient` refuse every request as offline for that launch (a simulator shares the
+Mac's network); the screen `heart:<id>` hearts one item.
 
 | Step (participant `ios`) | What |
 |---|---|
@@ -48,8 +53,10 @@ folder (event, content version, tabs, theme, places, items, updates, My schedule
 | `app.join.universal` | **Skipped** at once: an unsigned simulator build has no associated domains, so Safari gets the link; `JOURNEY_TRY_SIMULATOR_LINKS=1` tries `simctl openurl` (~110 s) |
 | `app.join.qr`, `app.join.scheme` | A fresh install joins from the QR payload; another from `attnd://join/<CODE>` (must pass) as `-AttndJourneyOpenURL`, through the scene's own handler (`AppState.handleOpenURL`): `simctl openurl` never delivers it on a simulator (its "Open in Attnd?" confirmation), so it's tried first only with `JOURNEY_TRY_SIMULATOR_LINKS=1` (10 s, screenshot scheme-openurl.png); fact `route` says which. A `simctl` call over 8 s is printed with its time |
 | `app.home` … `app.updates`, `app.details.place` / `.item`, `app.heart`, `app.my_schedule`, `app.assistant` | After `app.ready`, between the console checks (whenever the web has no edit for this phone to check: `tour`, `follow`); each screen by a command to the running app (`journey.py` writes `{"id", "screen"}` to Documents/attnd-journey-command.json in its data container; `AppState.followJourneyCommands` polls it twice a second and answers with `command` in the state, about 1 s instead of a relaunch: `simctl openurl` can't open the app's own URLs, they wait behind "Open in Attnd?"), else a relaunch (`-AttndJourneyScreen`): when the app's content is behind the bundle (the relaunch's refresh fetches it), on a retry, for My schedule (the hearts must survive a relaunch) and with a build that takes no commands; each must show what the attendees' bundle says (same places, items, updates, start times); the heart adds the next item to My schedule and it is still there after a relaunch; Ask Attnd is **skipped** without the on-device model |
+| `app.push.token` | Phase 4: the app's APNs answer: with a token, dev must have it for the device (run API inspect → devices); from then on the console and live steps wait up to 30 s for dev's own `content_updated` push (`refreshed_by: apns`) before simctl; **skipped** with the reason when there is no token (an unsigned build: no `aps-environment`; a runner whose simulator gets none) |
 | `app.push.content_updated`, `app.push.notification` | After the screens: `simctl push` a silent `content_updated` (must reach `handlePush`; skipped when simctl refuses it); the alert is **skipped** at once (no notification permission, which simctl can't grant; `JOURNEY_TRY_SIMULATOR_LINKS=1` tries it) |
 | `console.*` (the web participant's names, `lib.APP_CHECKED`) | After each web console step is `done` (its mark's detail names the place, item, event-local time, words, title, colour or hidden tab): a `content_updated` push with the bundle's version (else the relaunch's foreground refresh), the step's screen, the app equal to the bundle, plus the step's own check (the draft place never shows, the new place / pin, the moved item, the theme colour, the Places tab gone, each update and its priority); a step a later web step already changed again is marked `superseded`; steps the web finished before this phone's `app.ready` (the edits start with the first ready phone) are checked `late`: one refresh, then each step's check against the latest state |
+| `live.*`, `app.offline` | Phase 4 (attnd-web `docs/system/journey.md` → During the event): `live.setup` hearts both live items (`heart:<id>`), `live.item_move` / `live.item_cancel` must show as My schedule's organizer changes (moved to the web's event-local time; cancelled), `live.urgent` the urgent update; each records the Live Activity (`live_activity`: none when the simulator started none) and the cancelled item must not be its Now. When the web reaches `live.offline`, `app.offline` relaunches with `-AttndJourneyOffline 1`: the event must open from storage with every item; at `live.offline` done, a normal launch must show the update sent and the item renamed meanwhile |
 | `app.ready` | Posted right after the joins, once the app is in the event: from then on the web participant (`JOURNEY_APPS` with `ios`) waits for this participant's mark on each edit (180 s); it starts the edits with whichever phone is ready first |
 | `participant.done` | Last mark (`done` / `failed`, with the totals): the web participant waits for it before `after.health` |
 
@@ -63,5 +70,8 @@ script posts `app.ready` failed and `participant.done`, so the web participant d
 simctl refuses the silent push (CI simulators answer UNErrorDomain 1401), the console steps refresh by relaunch only.
 `JOURNEY_DRY_RUN=1 python3 scripts/ci/journey.py` runs on Linux against a real dev run with a
 stand-in "app" made from the attendees' API (it checks the script, the run API and the marks, not the app). Not
-covered on a simulator (phase 4, a device): Universal Links and the App Clip card, real APNs, notification permission,
-the Live Activity, offline.
+covered on a simulator: Universal Links and the App Clip card, notification permission (so alert pushes never reach
+the app: the urgent announcement is checked through the bundle), Live Activity push updates. Those need the owner's
+phone in an attended run (attnd-web `docs/system/journey.md` → Attended runs): Dev builds (the dev server) that open a
+join link with `?journey=<attend token>` post `device.joined`, `device.push`, `device.urgent` and `device.live`
+(`AttendedJourney` in `JourneyProbe.swift`, logged `lifecycle.journey_mark`); Release builds never do.

@@ -42,13 +42,28 @@ cache=()
 if [ -n "${COMPILATION_CACHE_DIR:-}" ]; then
   cache=(COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$PWD/$COMPILATION_CACHE_DIR")
 fi
-# The app (with its App Clip in AppClips/) for the simulator: unsigned, static key, dev server.
+# The app (with its App Clip in AppClips/) for the simulator: static key, dev server. Phase 4: signed ad hoc ("Sign to
+# Run Locally", no team, no profile) so the simulator build carries the app's entitlements (aps-environment): an
+# Apple-silicon simulator can then register a real sandbox APNs token, which dev pushes to (attnd-web
+# docs/system/journey.md → Live pushes). JOURNEY_SIGN_SIMULATOR=0, or a failed signed build, builds unsigned as before.
+signed=(CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=)
+unsigned=(CODE_SIGNING_ALLOWED=NO)
+build() {
+  xcodebuild build -project Attnd.xcodeproj -scheme Attnd -configuration Debug \
+    -destination 'generic/platform=iOS Simulator' -derivedDataPath build/JourneyDerivedData \
+    ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES "$@" COMPILER_INDEX_STORE_ENABLE=NO ENABLE_DEBUG_DYLIB=NO \
+    ATTND_API_KEY="$ATTND_API_KEY" ATTND_SERVER="$host" ${cache[@]+"${cache[@]}"} -quiet 2>&1 | tee -a build/xcodebuild-journey.log
+}
+: > build/xcodebuild-journey.log
 echo "$(date +%T) building"
-xcodebuild build -project Attnd.xcodeproj -scheme Attnd -configuration Debug \
-  -destination 'generic/platform=iOS Simulator' -derivedDataPath build/JourneyDerivedData \
-  ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO ENABLE_DEBUG_DYLIB=NO \
-  ATTND_API_KEY="$ATTND_API_KEY" ATTND_SERVER="$host" ${cache[@]+"${cache[@]}"} -quiet 2>&1 | tee build/xcodebuild-journey.log
-echo "$(date +%T) built"
+export JOURNEY_SIGNED=0
+if [ "${JOURNEY_SIGN_SIMULATOR:-1}" = "1" ] && build "${signed[@]}"; then
+  JOURNEY_SIGNED=1
+else
+  [ "${JOURNEY_SIGN_SIMULATOR:-1}" = "1" ] && echo "::warning::The signed simulator build failed: unsigned (no APNs token)"
+  build "${unsigned[@]}"
+fi
+echo "$(date +%T) built (signed: $JOURNEY_SIGNED)"
 python3 scripts/ci/warnings.py build/xcodebuild-journey.log "Journey build" || true
 export JOURNEY_APP="$PWD/build/JourneyDerivedData/Build/Products/Debug-iphonesimulator/Attnd.app"
 [ -d "$JOURNEY_APP" ] || { echo "::error::No Attnd.app was built"; exit 1; }

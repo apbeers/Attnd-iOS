@@ -1325,7 +1325,13 @@ final class AppState {
         }
         guard let code = DeepLink.eventCode(from: url) else { return }
         AppLog.info(.lifecycleDeepLink, "Opened by a join link", ["kind": "join", "target": "/join/{id}/"])
-        await join(code: code, via: "link", previewToken: DeepLink.previewToken(from: url))
+        let attend = AttendedJourney.isAllowed ? AttendedJourney.token(from: url) : nil
+        if let attend { AttendedJourney.current = attend }  // an attended journey run (dev server builds only)
+        let joined = await join(code: code, via: "link", previewToken: DeepLink.previewToken(from: url))
+        if attend != nil, joined {
+            AttendedJourney.mark("device.joined", ["event": code, "app_version": APIClient.shared.appVersion ?? "",
+                                                   "push_token": pushToken == nil ? "none" : "yes"])
+        }
     }
 
     /// Looks up an event by code (QR codes, deep links) and joins it, leaving any
@@ -1405,6 +1411,10 @@ final class AppState {
         pushRegistrationFailed = false
         // Never the token itself.
         AppLog.info(.pushToken, "APNs token received", ["kind": "apns", "changed": .bool(token != pushToken), "length": .int(token.count)])
+        if journeyPrefix != nil {
+            journeyNotes.pushRegistration = "token"
+            writeJourneyState("push-token")
+        }
         guard !token.isEmpty, token != pushToken else { return }
         pushToken = token
         Task { await syncDevice() }
@@ -1414,6 +1424,10 @@ final class AppState {
     func pushRegistrationDidFail(_ error: Error? = nil) {
         pushRegistrationFailed = true
         let ns = error.map { $0 as NSError }
+        if journeyPrefix != nil {
+            journeyNotes.pushRegistration = "failed: \(ns?.domain ?? "unknown") \(ns?.code ?? 0)"
+            writeJourneyState("push-token")
+        }
         AppLog.warning(.pushTokenFailed, "APNs registration failed: polling every 60 s", [
             "error": .string(ns?.localizedDescription ?? "unknown"), "domain": .string(ns?.domain ?? ""), "code": .int(ns?.code ?? 0),
         ])
@@ -1480,6 +1494,9 @@ final class AppState {
                                                 contentVersion: payload.contentVersion, at: JourneyProbe.timestamp(.now)))
             writeJourneyState("push")
         }
+        if AttendedJourney.current != nil {
+            AttendedJourney.mark("device.push", ["type": payload.kindName, "opened": opened ? "yes" : "no"])
+        }
         AppLog.info(opened ? .pushOpened : .pushReceived, "Push \(payload.kindName)\(opened ? " opened" : "")", {
             var fields: LogFields = ["type": .string(payload.kindName)]
             if let version = payload.contentVersion { fields["content_version"] = .int(version) }
@@ -1536,6 +1553,14 @@ final class AppState {
             await refreshBundle(source: .push)
         }
         await diskTask?.value
+        if AttendedJourney.current != nil, payload.kind == .notification,
+           let id = payload.notificationId, notifications.first(where: { $0.id == id })?.priority == .urgent {
+            AttendedJourney.mark("device.urgent", ["notification_id": String(id)])
+            if let live = LiveFollowController.shared.journeySummary {
+                AttendedJourney.mark("device.live", ["urgent_shown": live.urgent == nil ? "no" : "yes",
+                                                     "push_token": live.pushToken ? "yes" : "no"])
+            }
+        }
         AppLog.info(.pushHandled, "Push handled", [
             "type": .string(payload.kindName), "action": .string(opened ? "shown" : "refreshed"),
             "ms": .int((ContinuousClock.now - received).wholeMilliseconds),
@@ -2319,6 +2344,18 @@ extension AppState {
         state.command = journeyNotes.command
         state.lastLink = journeyNotes.lastLink
         state.pushes = journeyNotes.pushes
+        state.pushRegistration = journeyNotes.pushRegistration
+        state.offline = JourneyProbe.isOffline
+        state.liveActivity = LiveFollowController.shared.journeySummary
+        if let bundle = currentBundle {
+            state.organizerChanges = mySchedule.organizerChanges(bundle).map { change in
+                switch change.kind {
+                case .moved(let start): return "moved|\(change.name)|\(JourneyProbe.timestamp(start))"
+                case .changed: return "changed|\(change.name)"
+                case .cancelled: return "cancelled|\(change.name)"
+                }
+            }
+        }
         JourneyProbe.write(state)
     }
 
@@ -2381,6 +2418,13 @@ extension AppState {
                                         "my-schedule": .schedule, "updates": .notifications]
         if let tab = tabs[screen] {
             return select(tab) ? nil : "\(tab.rawValue) isn't one of the event's tabs"
+        }
+        if screen.hasPrefix("heart:") {
+            // Phase 4: the heart on one item by id (the live items), then the Schedule tab.
+            guard let id = Int(screen.dropFirst(6)), bundle.scheduleItem(id) != nil else { return "no item \(screen)" }
+            if !isInSchedule(.scheduleItem(id)) { setHeart(true, for: .scheduleItem(id)) }
+            _ = select(.schedule)
+            return isInSchedule(.scheduleItem(id)) ? nil : "the heart didn't add \(id)"
         }
         switch screen {
         case "place":

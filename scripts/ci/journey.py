@@ -109,6 +109,10 @@ CONSOLE = {
     'console.notify_scheduled': ('updates', lambda s, d, z: not _titles(s, d, '(scheduled)')),
     'console.notify_urgent': ('updates', lambda s, d, z: any(n['priority'] == 'urgent' for n in _titles(s, d, '(urgent)'))),
 }
+# During the event (phase 4; attnd-web docs/system/journey.md → During the event): the web's `live.*` steps. When the
+# web reaches `live.offline` this phone relaunches offline (`-AttndJourneyOffline 1`: the app's network layer refuses
+# every request) and posts `app.offline`; when it's done, a normal launch must catch up.
+LIVE = ('live.setup', 'live.item_move', 'live.item_cancel', 'live.urgent', 'live.offline')
 # The web participant is finished with attendees' content once it reaches one of these.
 WEB_END = ('apps.done', 'after.health')
 NAV = [('app.home', 'home'), ('app.map', 'map'), ('app.places', 'places'), ('app.schedule', 'schedule'),
@@ -369,6 +373,7 @@ class DrySimulator:
     def __init__(self, server, key):
         self.server, self.key, self.launches, self.joined, self.device = server, key, 0, {}, {}
         self.pending, self.hearts, self.clip = {}, [], 'dry'
+        self.prints, self.offline, self.cached = {}, False, None  # phase 4: hearts' fingerprints, the offline launch
 
     def fresh(self, bundle):
         self.joined.pop(bundle, None)
@@ -381,6 +386,7 @@ class DrySimulator:
         self.launches += 1
         self.device[bundle] = self.device.get(bundle) or f'{prefix}ios-{"clip-" if bundle == CLIP_ID else ""}dry'
         args = list(args)
+        self.offline = '-AttndJourneyOffline' in args
         self.pending[bundle] = {'launch': str(self.launches)}
         for key in ('-AttndJourneyScanned', '-AttndJourneyOpenURL'):
             if key in args:
@@ -403,8 +409,24 @@ class DrySimulator:
         st = {'device_id': self.device.get(bundle), 'app_clip': bundle == CLIP_ID, 'pushes': [], 'event': None,
               'locations': [], 'schedule': [], 'notifications': [], 'tabs': [], 'my_schedule_items': list(self.hearts),
               'has_assistant': False, **self.pending.get(bundle, {})}
-        if bundle in self.joined:
+        if bundle in self.joined and self.offline and self.cached:
+            st.update({k: v for k, v in self.cached.items() if k not in st or k in ('event', 'schedule', 'locations',
+                                                                                  'notifications', 'content_version')})
+            st['offline'] = True
+        elif bundle in self.joined:
             st.update(shape(AttendeeApi(self.server, self.key, self.device[bundle]).bundle(self.joined[bundle])))
+            self.cached = dict(st)
+            screen = st.get('screen') or ''
+            if screen.startswith('heart:'):
+                item = next((i for i in st['schedule'] if str(i['id']) == screen[6:]), None)
+                if item and item['id'] not in self.hearts:
+                    self.hearts.append(item['id'])
+                    self.prints[item['id']] = (item['name'], item['start_time'])
+                st['my_schedule_items'] = list(self.hearts)
+            items = {i['id']: i for i in st['schedule']}
+            st['organizer_changes'] = [
+                (f'cancelled|{name}' if i not in items else f'moved|{items[i]["name"]}|{items[i]["start_time"]}')
+                for i, (name, start) in self.prints.items() if i not in items or items[i]['start_time'] != start]
             screen = st.get('screen')
             if screen == 'heart' and st['schedule']:
                 self.hearts = self.hearts or [st['schedule'][0]['id']]
@@ -439,6 +461,7 @@ class Journey:
     def __init__(self, *, api, att, run, sim, out, dry):
         self.api, self.att, self.run, self.sim, self.out, self.dry = api, att, run, sim, out, dry
         self.prefix, self.results, self.n, self.push_refused = run['device_prefix'], [], 0, False
+        self.real_push, self.offline = False, False  # phase 4: a real sandbox APNs token on dev; offline now
         self.commands, self.commands_ok = 0, None  # screens by command (None: not tried yet; False: the build can't)
         self.seqs = {}  # step → the seq of its final mark (app.ready's tells which web steps came before it)
         os.makedirs(os.path.join(out, 'screens'), exist_ok=True)
@@ -701,8 +724,29 @@ def tour(J):
     return tasks
 
 
+def device_row(J, suffix):
+    """This run's device as dev has it (run API inspect → devices: whether it has a token, never the token)."""
+    rows = J.api.call('GET', 'inspect/').get('devices', [])
+    return next((d for d in rows if d['device'] == suffix), None)
+
+
 def pushes(J):
     eid = J.run['event']['id']
+    with J.step('app.push.token') as facts:
+        # Phase 4: a signed simulator build (journey.sh) with aps-environment can get a real sandbox APNs token on an
+        # Apple-silicon Mac; dev then pushes to it (attnd-web events/push.py `journey_pushes`, the sandbox host).
+        try:
+            st = J.wait(APP_ID, lambda s: s.get('push_registration'), 'an APNs answer', 30) if not J.dry else {}
+        except AssertionError:  # an older build (no field) or APNs never answered
+            st = J.sim.state(APP_ID) or {}
+        got = (st or {}).get('push_registration') or ('dry run' if J.dry else 'no answer in 30 s')
+        facts.update(registration=got, signed=os.getenv('JOURNEY_SIGNED', ''))
+        if got != 'token':
+            raise Skip(f'no APNs token on this simulator ({got}): content pushes by simctl, as before')
+        row = device_row(J, (st.get('device_id') or '').removeprefix(J.prefix))
+        facts['server'] = str(row)
+        assert row and row.get('push_token'), f'the app has a token but dev has none for its device: {row}'
+        J.real_push = True
     with J.step('app.push.content_updated') as facts:
         J.open_screen('home')
         version = J.att.bundle(eid)['content_version']
@@ -734,6 +778,12 @@ def refresh(J, step, screen):
     eid = J.run['event']['id']
     version = J.att.bundle(eid)['content_version']
     st, via = J.sim.state(APP_ID) or {}, 'none'
+    if (st.get('content_version') or 0) < (version or 0) and J.real_push:
+        try:  # dev's own content_updated push (real APNs, sandbox): nothing sent from here
+            J.wait(APP_ID, lambda s: (s.get('content_version') or 0) >= version, 'the APNs push refresh', 30)
+            return J.open_screen(screen), 'apns'
+        except AssertionError:  # it didn't land in time: simctl as before
+            via = 'none'
     if (st.get('content_version') or 0) < (version or 0) and not J.push_refused:
         try:
             J.sim.push(APP_ID, {'aps': {'content-available': 1}, 'type': 'content_updated', 'event_id': eid,
@@ -777,6 +827,70 @@ def check_step(J, m, *, late, fresh):
             facts['superseded'] = True  # a later web step changed it again before the app looked
 
 
+def _local_hhmm(iso, zone):
+    return _local({}, iso, zone)
+
+
+def go_offline(J):
+    """The web reached live.offline: relaunch with the app's network refused; the event must open from storage."""
+    eid = J.run['event']['id']
+    with J.step('app.offline') as facts:
+        truth = shape(J.att.bundle(eid))
+        _, nonce = J.launched(APP_ID, ['-AttndJourneyOffline', '1'])
+        st = J.wait(APP_ID, lambda s: s.get('launch') == nonce and J.joined(s) and s.get('offline'),
+                    'the event opened offline', 60)
+        J.offline = True
+        facts.update(offline=bool(st.get('offline')), content_version=st.get('content_version') or 0)
+        names = {i['name'] for i in st.get('schedule', [])}
+        missing = [i['name'] for i in truth['schedule'] if i['name'] not in names][:3]
+        assert not missing, f'the stored event lacks {missing}'
+
+
+def live_check(J, m):
+    step, d = m['step'], m.get('detail') or {}
+    eid, zone = J.run['event']['id'], J.run['event'].get('time_zone')
+    with J.step(step) as facts:
+        if m['status'] != 'done':
+            raise Skip(f'the web step {m["status"]}: {(m.get("detail") or {}).get("detail", "")[:200]}')
+        if step == 'live.offline':
+            if not J.offline:
+                raise Skip('the web finished the offline step before this phone went offline')
+            # Back online: a normal launch (the foreground refresh) catches up on what changed meanwhile.
+            _, nonce = J.launched(APP_ID)
+            J.offline = False
+            st = J.wait(APP_ID, lambda s: s.get('launch') == nonce and not s.get('offline') and any(
+                n['title'] == d.get('title') for n in s.get('notifications', [])), 'the offline edits after the launch', 60)
+            facts['renamed'] = any(i['name'] == d.get('item') for i in st.get('schedule', []))
+            assert facts['renamed'], f'{d.get("item")!r} (renamed offline) isn\'t in the app'
+            facts['via'] = 'relaunch'
+            return
+        st, via = refresh(J, step, 'schedule')
+        facts['refreshed_by'] = via
+        if step == 'live.setup':
+            ids = [i['id'] for i in J.att.bundle(eid)['schedule'] if i['name'] in (d.get('now_item'), d.get('soon_item'))]
+            assert len(ids) == 2, f'the live items aren\'t both in the bundle: {ids}'
+            for item_id in ids:
+                J.open_screen(f'heart:{item_id}')
+            st = J.wait(APP_ID, lambda s: set(ids) <= set(s.get('my_schedule_items', [])),
+                        'both live items in My schedule', 20)
+        elif step == 'live.item_move':
+            want = f'moved|{d.get("item")}|'
+            st = J.wait(APP_ID, lambda s: any(c.startswith(want) and _local_hhmm(c.split('|')[2], zone) == d.get('local_start')
+                                              for c in s.get('organizer_changes', [])), f'"{d.get("item")} moved"', 30)
+        elif step == 'live.item_cancel':
+            st = J.wait(APP_ID, lambda s: f'cancelled|{d.get("item")}' in s.get('organizer_changes', []),
+                        f'"{d.get("item")} was cancelled"', 30)
+        elif step == 'live.urgent':
+            st = J.wait(APP_ID, lambda s: any(n['title'] == d.get('title') and n['priority'] == 'urgent'
+                                              for n in s.get('notifications', [])), 'the urgent announcement', 30)
+            facts['pushes'] = ','.join(p['kind'] for p in st.get('pushes', [])[-3:])
+        la = st.get('live_activity')
+        facts['live_activity'] = (f'now {la.get("now")} · next {la.get("next")}' + (f' · urgent {la["urgent"]}'
+                                  if la.get('urgent') else '')) if la else 'none'
+        if la and step == 'live.item_cancel':
+            assert la.get('now') != d.get('item'), f'the Live Activity still shows {d.get("item")} as now'
+
+
 def follow(J, minutes, tasks=()):
     """Check each web console step as it is done; meanwhile (nothing to check) run the tour's tasks. Steps the web
     finished before this phone's app.ready are checked late, against the latest state."""
@@ -793,10 +907,17 @@ def follow(J, minutes, tasks=()):
                 continue
             if m['step'] in WEB_END:  # reached is enough: the web participant now waits for participant.done
                 finished = True
-            if m['step'] not in CONSOLE or m['status'] == 'reached' or m['step'] in done:
+            if m['step'] == 'live.offline' and m['status'] == 'reached' and 'app.offline' not in done:
+                done.add('app.offline')
+                go_offline(J)
+                checked = True
+            if (m['step'] not in CONSOLE and m['step'] not in LIVE) or m['status'] == 'reached' or m['step'] in done:
                 continue
             done.add(m['step'])
-            check_step(J, m, late=bool(ready_seq) and m['seq'] < ready_seq, fresh=fresh)
+            if m['step'] in LIVE:
+                live_check(J, m)
+            else:
+                check_step(J, m, late=bool(ready_seq) and m['seq'] < ready_seq, fresh=fresh)
             checked = True
         if finished or data.get('status') not in ('running', None):
             break

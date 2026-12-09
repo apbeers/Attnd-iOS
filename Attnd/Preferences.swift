@@ -59,6 +59,13 @@ enum Preferences {
         set { store(newValue, "AttndJourneyDevicePrefix") }
     }
 
+    /// An attended journey run's attend token (`AttendedJourney`, dev server builds only): set by a join link's
+    /// `?journey=` parameter; the phone posts its `device.…` marks with it.
+    static var journeyAttendToken: String? {
+        get { defaults.string(forKey: "pref.journeyAttend") }
+        set { store(newValue, "pref.journeyAttend") }
+    }
+
     // MARK: Live Activity (`LiveFollowController`)
 
     /// Activity id → scheduled start (seconds since 1970) of pending (scheduled) Live Activities.

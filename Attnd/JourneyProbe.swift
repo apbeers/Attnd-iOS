@@ -15,6 +15,9 @@ enum JourneyProbe {
     static let scannedKey = "AttndJourneyScanned"
     static let openURLKey = "AttndJourneyOpenURL"
     static let launchKey = "AttndJourneyLaunch"
+    /// Launch argument `1`: every API request fails as offline (the journey's offline step: a simulator shares the
+    /// Mac's network and can't drop it). Journey launches only, Debug only; fixed for the process.
+    static let offlineKey = "AttndJourneyOffline"
     static let stateFileName = "attnd-journey.json"
     /// The runner's commands while the app runs: `{"id": "<new id>", "screen": "<screen>"}` opens that screen (the
     /// same names as `screenKey`). simctl can't open the app's own URLs on a simulator (they wait behind iOS's "Open
@@ -50,6 +53,16 @@ enum JourneyProbe {
         return nil
         #endif
     }
+
+    /// This launch is a journey's offline launch (`offlineKey`): `APIClient` refuses every request as offline.
+    static let isOffline: Bool = {
+        #if DEBUG
+        guard let prefix = Preferences.journeyDevicePrefix, JourneyProbe.isValidPrefix(prefix) else { return false }
+        return JourneyProbe.argument(JourneyProbe.offlineKey) == "1"
+        #else
+        return false
+        #endif
+    }()
 
     static func isValidPrefix(_ value: String) -> Bool {
         value.hasPrefix("ci-journey-") && value.hasSuffix("-") && value.count <= 48
@@ -107,6 +120,15 @@ enum JourneyProbe {
         var at: String
     }
 
+    /// The running Live Activity as it shows (phase 4: live changes and the urgent announcement).
+    struct LiveActivity: Encodable, Equatable {
+        var now: String?
+        var next: String?
+        var nextStart: String?
+        var urgent: String?
+        var pushToken: Bool
+    }
+
     struct EventInfo: Encodable, Equatable {
         var id: Int
         var code: String
@@ -141,6 +163,12 @@ enum JourneyProbe {
         var command: String?
         var lastLink: String?
         var pushes: [Push] = []
+        /// Phase 4: "token" (APNs gave one, sent to the server), "failed: <domain> <code>", or nil (no answer yet).
+        var pushRegistration: String?
+        var offline = false
+        /// My schedule's organizer changes: "moved|<name>|<ISO start>", "changed|<name>", "cancelled|<name>".
+        var organizerChanges: [String] = []
+        var liveActivity: LiveActivity?
     }
 
     static func place(_ location: Location) -> Place {
@@ -187,9 +215,47 @@ extension JourneyProbe {
         var screen: String?
         var screenError: String?
         var command: String?
+        var pushRegistration: String?
 
         mutating func note(_ push: Push) {
             pushes = Array((pushes + [push]).suffix(20))
+        }
+    }
+}
+
+// MARK: - Attended runs (attnd-web docs/system/journey.md → Attended runs)
+
+/// The owner's own phone in an attended customer journey run: a join link with `?journey=<attend token>` opened by a
+/// build that talks to the dev server makes this phone post `device.…` marks (joined, each push, the urgent one, the
+/// Live Activity shown) to the run. Release builds talk to attnd.app, where the journey doesn't exist: never there.
+enum AttendedJourney {
+    static let parameter = "journey"
+
+    /// The attend token in a join link (24 hex characters), nil otherwise.
+    static func token(from url: URL) -> String? {
+        guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              let value = items.first(where: { $0.name == parameter })?.value?.lowercased(),
+              value.count == 24, value.allSatisfy({ $0.isHexDigit }) else { return nil }
+        return value
+    }
+
+    static var isAllowed: Bool { APIClient.serverHost != ServerSwitch.productionHost }
+
+    /// The run this phone reports to (kept across launches: the run lasts hours), nil outside one.
+    static var current: String? {
+        get { isAllowed ? Preferences.journeyAttendToken : nil }
+        set { Preferences.journeyAttendToken = newValue }
+    }
+
+    /// Posts one mark (`device.…`) to the run; failures are logged, never retried (the run reads what came).
+    static func mark(_ step: String, _ detail: [String: String] = [:]) {
+        guard let token = current else { return }
+        var body = detail
+        body["platform"] = "ios"
+        Task.detached {
+            let status = await APIClient.shared.postJourneyMark(attendToken: token, step: step, detail: body)
+            AppLog.info(.lifecycleJourneyMark, "Attended journey: \(step) \(status)",
+                        ["step": .string(step), "status": .string(status == 200 ? "sent" : "failed"), "http": .int(status)])
         }
     }
 }

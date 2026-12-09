@@ -62,4 +62,25 @@ final class JourneyProbeTests: XCTestCase {
         XCTAssertEqual(notes.pushes.count, 20)
         XCTAssertEqual(notes.pushes.first?.contentVersion, 5)
     }
+
+    func testAttendTokenFromAJoinLink() {
+        let token = "0123456789abcdef01234567"
+        XCTAssertEqual(AttendedJourney.token(from: URL(string: "https://dev.attnd.app/join/LANTERN/?journey=\(token)")!), token)
+        XCTAssertEqual(AttendedJourney.token(from: URL(string: "attnd://join/LANTERN?journey=\(token.uppercased())")!), token)
+        XCTAssertNil(AttendedJourney.token(from: URL(string: "https://dev.attnd.app/join/LANTERN/")!))
+        XCTAssertNil(AttendedJourney.token(from: URL(string: "https://dev.attnd.app/join/LANTERN/?journey=short")!))
+        XCTAssertNil(AttendedJourney.token(from: URL(string: "https://dev.attnd.app/join/LANTERN/?journey=\(String(repeating: "z", count: 24))")!))
+    }
+
+    func testPhaseFourStateKeys() {
+        var state = JourneyProbe.State(reason: "push-token", writtenAt: "", launch: nil, deviceId: "d", appClip: false)
+        state.pushRegistration = "token"
+        state.organizerChanges = ["cancelled|Journey live set 1"]
+        state.liveActivity = JourneyProbe.LiveActivity(now: "A", next: "B", nextStart: nil, urgent: nil, pushToken: false)
+        let json = JourneyProbe.encode(state).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        XCTAssertEqual(json?["push_registration"] as? String, "token")
+        XCTAssertEqual(json?["offline"] as? Bool, false)
+        XCTAssertEqual(json?["organizer_changes"] as? [String], ["cancelled|Journey live set 1"])
+        XCTAssertEqual((json?["live_activity"] as? [String: Any])?["now"] as? String, "A")
+    }
 }

@@ -39,6 +39,7 @@ the ones older builds used, so moving code onto `Preferences` migrated nothing.
 | `pref.liveActivity.scheduledStarts` | Activity id → scheduled start of pending (scheduled) Live Activities (`Preferences.liveActivityScheduledStarts`) |
 | `pref.serverChoice` | Test installs: the server chosen in Options (`ServerSwitch`), applied at the next launch (`Preferences.serverChoice`) |
 | `AttndJourneyDevicePrefix` | Debug / Dev builds on a customer-journey simulator only: the run's device prefix (`ci-journey-<run>-`, from the runner's launch argument of the same name; `Preferences.journeyDevicePrefix`, `JourneyProbe`). The device id then starts with it and stays out of the Keychain |
+| `pref.journeyAttend` | Dev server builds only: an attended customer journey run's attend token, from a join link's `?journey=` (`Preferences.journeyAttendToken`, `AttendedJourney`): the phone posts its `device.…` marks with it (attnd-web `docs/system/journey.md` → Attended runs) |
 | `pref.oldShortcutsRemovedBuild` | The build that last removed older builds' shortcuts, Spotlight items and user activities (`AppDelegate`) |
 | `com.arcu.attnd.attest.keyId` | The App Attest key id (`AttestationManager`); cleared when the key is invalid. Its JWT is in the Keychain |
 | `AttndDebugRegions` | Debug builds: draw the reserved regions (usually set for the run by the launch argument) |

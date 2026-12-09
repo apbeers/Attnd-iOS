@@ -67,6 +67,7 @@ Leave event (or switch)
 ## Support info (API-004)
 
 - Options shows an orange **Internal test build** warning when `APIClient.serverHost != "attnd.app"`.
+- Customer journey only (Debug, a journey launch): `-AttndJourneyOffline 1` makes every API request fail as offline (`JourneyProbe.isOffline`); dev server builds post an attended run's marks with `postJourneyMark` ([testing](testing.md) → Customer journey).
 - **About & support** (`SupportInfo` in `Helpers.swift`): support code (first 8 characters of the device ID, no dashes, upper case; selectable), app version and build, App Clip, server, API version, iOS version, device model (`utsname` machine, e.g. `iPhone17,2`), current event (name, code, id, content version) and last refresh. **Copy Support Info** puts all of that plus the full device ID on the pasteboard.
 
 ## Offline (backend down during the event)

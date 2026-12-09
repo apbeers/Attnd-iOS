@@ -422,6 +422,26 @@ final class APIClient: Sendable {
         }
     }
 
+    /// An attended customer journey run (JourneyProbe.swift `AttendedJourney`, dev server builds only): one
+    /// `device.…` mark to `/journey/api/attend/<token>/marks/` (the attend token is the credential, no API key).
+    /// Returns the HTTP status, 0 when the request failed (logged).
+    func postJourneyMark(attendToken: String, step: String, detail: [String: String]) async -> Int {
+        guard let url = URL(string: "https://\(host)/journey/api/attend/\(attendToken)/marks/"),
+              let body = try? JSONSerialization.data(withJSONObject: ["step": step, "status": "done", "detail": detail])
+        else { return 0 }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+        do {
+            let (_, response) = try await session.data(for: req)
+            return (response as? HTTPURLResponse)?.statusCode ?? 0
+        } catch {
+            AppLog.caught(error, .net, "journey_mark", level: .notice)
+            return 0
+        }
+    }
+
     /// Sends a request and maps HTTP status codes to `APIError`. 2xx and 304 are returned.
     /// Internal (not private) so the integration tests can check raw responses through the same path.
     func send(
@@ -504,6 +524,7 @@ final class APIClient: Sendable {
         let data: Data
         let response: URLResponse
         do {
+            if JourneyProbe.isOffline { throw URLError(.notConnectedToInternet) }  // the journey's offline launch
             (data, response) = try await session.data(for: req)
         } catch {
             let ms = (ContinuousClock.now - started).wholeMilliseconds

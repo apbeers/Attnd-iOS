@@ -127,3 +127,5 @@ the App Store screenshot's activity (below).
 None in behaviour. Platform mechanics: the Live Activity (scheduled start, "tap to follow" notification, Start Now,
 the stale note, a dismissed activity coming back on the next foreground visit) versus Android's Live Update are in
 Android's planner-and-live-update doc → Differences.
+
+The customer journey's probe reads the running activity (`LiveFollowController.journeySummary`: now, next, urgent, push token; Debug journey launches only, [testing](../testing.md) → Customer journey).

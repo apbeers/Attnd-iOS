@@ -387,6 +387,15 @@ final class LiveFollowController {
         activity.attributes.theme != theme || activity.attributes.accentHex != accent
     }
 
+    /// The customer journey's probe (JourneyProbe.swift): what the running Live Activity shows, nil without one.
+    var journeySummary: JourneyProbe.LiveActivity? {
+        guard let activity = Activity<EventActivityAttributes>.activities.first(where: Self.isRunning) else { return nil }
+        let state = activity.content.state
+        return JourneyProbe.LiveActivity(now: state.current?.name, next: state.next?.name,
+                                         nextStart: state.next?.start.map(JourneyProbe.timestamp),
+                                         urgent: state.urgent?.title, pushToken: activity.pushToken != nil)
+    }
+
     private static func isRunning(_ activity: Activity<EventActivityAttributes>) -> Bool {
         switch activity.activityState {
         case .active, .stale, .pending: return true

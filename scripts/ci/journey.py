@@ -32,9 +32,11 @@ sys.path = [p for p in sys.path if os.path.abspath(p or '.') != os.path.dirname(
 
 import contextlib  # noqa: E402
 import json  # noqa: E402
+import queue  # noqa: E402
 import re  # noqa: E402
 import subprocess  # noqa: E402
 import tempfile  # noqa: E402
+import threading  # noqa: E402
 import time  # noqa: E402
 import traceback  # noqa: E402
 import urllib.error  # noqa: E402
@@ -139,6 +141,10 @@ class RunApi:
 
     def __init__(self, server, key, token):
         self.base, self.key, self.token = f'{server}/journey/api/runs/{token}/', key, token
+        # `reached` marks go out from a worker thread (in order), so a step doesn't wait ~1 s for one; a final mark
+        # waits until they're sent.
+        self.later = queue.Queue()
+        threading.Thread(target=self._post_later, daemon=True).start()
 
     def call(self, method, path='', body=None, raw=False):
         status, data = http(method, self.base + path, body=body, raw=raw,
@@ -147,7 +153,22 @@ class RunApi:
             raise RuntimeError(f'run API {method} {path or "/"}: HTTP {status} {data}')
         return data
 
+    def _post_later(self):
+        while True:
+            step, status = self.later.get()
+            try:
+                self._mark(step, status)
+            finally:
+                self.later.task_done()
+
+    def mark_later(self, step, status):
+        self.later.put((step, status))
+
     def mark(self, step, status, detail=None):
+        self.later.join()  # after the step's `reached`
+        return self._mark(step, status, detail)
+
+    def _mark(self, step, status, detail=None):
         try:
             return self.call('POST', 'marks/', {'participant': 'ios', 'step': step, 'status': status,
                                                 'detail': detail or {}})['seq']
@@ -234,11 +255,15 @@ class Simulator:
         self.clip = clips[0] if clips else ''
 
     def simctl(self, *args, env=None, check=True, timeout=120):
+        started = time.monotonic()
         try:
             res = subprocess.run(['xcrun', 'simctl', *args], capture_output=True, text=True, timeout=timeout,
                                  env={**os.environ, **(env or {})})
         except subprocess.TimeoutExpired:  # a stuck simulator fails the step, never the whole participant
             raise RuntimeError(f'simctl {" ".join(args[:2])}: no answer within {timeout} s')
+        took = time.monotonic() - started
+        if took > 8:  # where a slow join's time goes (install, uninstall, privacy, launch)
+            print(f'    (simctl {" ".join(args[:2])} took {took:.0f} s)', flush=True)
         if check and res.returncode:
             raise RuntimeError(f'simctl {" ".join(args[:2])}: {res.stderr.strip()[:300]}')
         return res.stdout.strip()
@@ -308,12 +333,33 @@ class Simulator:
         finally:
             os.remove(f.name)
 
-    def screenshot(self, path):
+    def screenshot(self, path, wait=True):
+        """The screen as a PNG; `wait=False`: started in the background (~2–3 s each that a step no longer waits
+        for), finished by `screenshots_done`."""
+        if not wait:
+            self.shots = [p for p in getattr(self, 'shots', []) if p.poll() is None]
+            if len(self.shots) >= 2:  # at most two at a time
+                self._finish(self.shots.pop(0))
+            self.shots.append(subprocess.Popen(['xcrun', 'simctl', 'io', self.udid, 'screenshot', '--type=png', path],
+                                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            return True
         try:
             self.simctl('io', self.udid, 'screenshot', '--type=png', path, check=False, timeout=30)
         except RuntimeError as exc:
             print(f'  (no screenshot: {exc})')
         return os.path.exists(path)
+
+    @staticmethod
+    def _finish(proc):
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:  # a stuck screenshot is dropped, never waited for longer
+            proc.kill()
+
+    def screenshots_done(self):
+        for proc in getattr(self, 'shots', []):
+            self._finish(proc)
+        self.shots = []
 
 
 class DrySimulator:
@@ -378,8 +424,11 @@ class DrySimulator:
     def push(self, bundle, payload):
         self.pending.setdefault(bundle, {})['pushes'] = [{'kind': payload.get('type'), 'at': now()}]
 
-    def screenshot(self, path):
+    def screenshot(self, path, wait=True):
         return False
+
+    def screenshots_done(self):
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -399,7 +448,7 @@ class Journey:
         started, facts = time.monotonic(), {}
         record = {'step': name, 'status': 'passed', 'detail': '', 'started': now(), 'facts': facts}
         print(f'▶ {name}', flush=True)
-        self.api.mark(name, 'reached')
+        self.api.mark_later(name, 'reached')
         try:
             yield facts
         except Skip as exc:
@@ -409,7 +458,7 @@ class Journey:
         record['seconds'] = round(time.monotonic() - started, 1)
         self.n += 1
         shot = os.path.join(self.out, 'screens', f'{self.n:02d}-{name}.png')
-        record['screenshot'] = os.path.relpath(shot, self.out) if self.sim.screenshot(shot) else ''
+        record['screenshot'] = os.path.relpath(shot, self.out) if self.sim.screenshot(shot, wait=False) else ''
         self.results.append(record)
         icon = {'passed': '✓', 'failed': '✗', 'skipped': '–'}[record['status']]
         print(f'  {icon} {name} {record["status"]} in {record["seconds"]} s {record["detail"][:300]}', flush=True)
@@ -564,20 +613,24 @@ def joins(J):
         facts['device'] = st['device_id']
     with J.step('app.join.scheme') as facts:
         J.sim.fresh(APP_ID)
-        J.launched(APP_ID)
-        J.sim.openurl(links['scheme'])
-        try:
-            st = J.wait(APP_ID, J.joined, f'{links["scheme"]} didn\'t open {code}', 10)
-            facts['route'] = 'simctl openurl'
-        except AssertionError:
-            if (J.sim.state(APP_ID) or {}).get('last_link'):
-                raise  # the app got the link and didn't join: the app's fault
-            # iOS didn't hand the link over within 10 s (the simulator asks "Open in Attnd?" for a custom scheme and
-            # nothing taps it): the screen as it was, then the same link through the scene's own handler.
-            J.sim.screenshot(os.path.join(J.out, 'scheme-openurl.png'))
+        st = None
+        if os.getenv('JOURNEY_TRY_SIMULATOR_LINKS'):
+            # Never handed over so far (the simulator asks "Open in Attnd?" for a custom scheme and nothing taps it;
+            # ~20 s each run): tried only when asked.
+            J.launched(APP_ID)
+            J.sim.openurl(links['scheme'])
+            try:
+                st = J.wait(APP_ID, J.joined, f'{links["scheme"]} didn\'t open {code}', 10)
+                facts['route'] = 'simctl openurl'
+            except AssertionError:
+                if (J.sim.state(APP_ID) or {}).get('last_link'):
+                    raise  # the app got the link and didn't join: the app's fault
+                J.sim.screenshot(os.path.join(J.out, 'scheme-openurl.png'))
+        if st is None:
+            # The same link through the scene's own handler (the path a tap on an attnd:// link takes).
             J.launched(APP_ID, ['-AttndJourneyOpenURL', links['scheme']])
             st = J.wait(APP_ID, J.joined, f'{links["scheme"]} (as the scene\'s URL) didn\'t open {code}', 60)
-            facts['route'] = 'launch argument (simctl openurl not delivered)'
+            facts['route'] = 'launch argument (simctl openurl is never delivered on a simulator)'
         facts.update(device=st['device_id'], places=len(st['locations']), items=len(st['schedule']),
                      pending_tour=bool(st.get('pending_tour')))
     # Whatever happened above, the app is in the event for the rest (the scanned path needs no signing).
@@ -750,7 +803,7 @@ def follow(J, minutes, tasks=()):
         if tasks and not checked:
             tasks.pop(0)()  # the web has nothing for this phone right now: the next screen of the tour
         elif not checked:
-            time.sleep(2)
+            time.sleep(1)
     else:
         print(f'Stopped following after {minutes} min')
     for task in tasks:  # the tour's rest, if the web finished first
@@ -758,6 +811,10 @@ def follow(J, minutes, tasks=()):
 
 
 def summary(J, started):
+    J.sim.screenshots_done()
+    for r in J.results:  # a background screenshot that never landed
+        if r.get('screenshot') and not os.path.exists(os.path.join(J.out, r['screenshot'])):
+            r['screenshot'] = ''
     totals = {s: sum(r['status'] == s for r in J.results) for s in ('passed', 'failed', 'skipped')}
     lines = [f'## iOS participant · run `{J.run["run"]}`', '',
              f'{totals["passed"]} passed · {totals["failed"]} failed · {totals["skipped"]} skipped · '

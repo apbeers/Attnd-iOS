@@ -128,6 +128,7 @@ enum LogEvent: String, CaseIterable, Sendable {
     case uiBanner = "ui.banner"
     case uiErrorShown = "ui.error.shown"
     case uiHang = "ui.hang"
+    case uiLayoutLoop = "ui.layout_loop"
     case uiScreen = "ui.screen"
 
     /// The category the event is logged in (error.caught may be logged in the caller's category).
@@ -259,6 +260,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .uiBanner: return .ui
         case .uiErrorShown: return .ui
         case .uiHang: return .ui
+        case .uiLayoutLoop: return .ui
         case .uiScreen: return .ui
         }
     }
@@ -391,6 +393,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .uiBanner: return .debug
         case .uiErrorShown: return .warning
         case .uiHang: return .warning
+        case .uiLayoutLoop: return .warning
         case .uiScreen: return .debug
         }
     }
@@ -524,6 +527,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .uiBanner: return ["kind", "shown"]
         case .uiErrorShown: return ["kind"]
         case .uiHang: return ["ms"]
+        case .uiLayoutLoop: return ["view", "changes"]
         case .uiScreen: return ["name"]
         }
     }
@@ -656,6 +660,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .uiBanner: return ["kind", "shown"]
         case .uiErrorShown: return ["kind", "status"]
         case .uiHang: return ["ms"]
+        case .uiLayoutLoop: return ["view", "changes"]
         case .uiScreen: return ["name", "id"]
         }
     }

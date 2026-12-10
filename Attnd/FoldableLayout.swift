@@ -28,20 +28,30 @@ import SwiftUI
 /// that re-runs only when the container's geometry changes (an `EquatableView` that is always
 /// "equal", so the overlay's own updates never re-run it); the content re-renders with the stored
 /// insets and nothing is recomputed per layout pass of the content.
+///
+/// The probe measures exactly the space offered (a `Color.clear` takes the proposal), never the
+/// padded content: before Dec 10, 2026 it sat behind `content.padding(insets).frame(maxWidth:
+/// .infinity, maxHeight: .infinity)`, which grows past the proposal when the padded content
+/// doesn't fit (a 36 pt status pill under a camera housing, a card beside the fold). The probe
+/// then measured a bigger, shifted container, the insets changed, the size changed back: a layout
+/// loop that kept the main thread busy (the build 214 watchdog kill on an iPhone Duo).
 struct ReservedRegionAvoiding<Content: View>: View {
     @ViewBuilder var content: Content
 
     @State private var insets = ReservedRegionLayout.Insets()
 
     var body: some View {
-        content
-            .padding(EdgeInsets(
-                top: insets.top,
-                leading: insets.leading,
-                bottom: insets.bottom,
-                trailing: insets.trailing
-            ))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        Color.clear
+            .overlay {
+                content
+                    .padding(EdgeInsets(
+                        top: insets.top,
+                        leading: insets.leading,
+                        bottom: insets.bottom,
+                        trailing: insets.trailing
+                    ))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
             .background {
                 ReservedRegionProbe(insets: $insets).equatable()
             }
@@ -49,10 +59,16 @@ struct ReservedRegionAvoiding<Content: View>: View {
 }
 
 /// Reads the reserved regions during layout and stores the insets that avoid them (only when
-/// they changed). Equal to every other probe, so its parent's updates don't re-evaluate it; its
-/// GeometryReader still re-runs on every geometry change (a fold, a resize).
+/// they changed, in whole points). Equal to every other probe, so its parent's updates don't
+/// re-evaluate it; its GeometryReader still re-runs on every geometry change (a fold, a resize).
+/// `RegionUpdateGate` caps how often it writes, so a feedback loop can't pin the main thread.
 struct ReservedRegionProbe: View, Equatable {
     @Binding var insets: ReservedRegionLayout.Insets
+
+    @State private var gate = RegionUpdateGate()
+    /// The latest change the gate held back; applied once its window has passed.
+    @State private var held: ReservedRegionLayout.Insets?
+    @State private var loggedLoop = false
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool { true }
 
@@ -61,13 +77,41 @@ struct ReservedRegionProbe: View, Equatable {
             let measured = ReservedRegionLayout.insets(
                 container: proxy.size,
                 avoiding: ReservedRegionReader.rects(in: proxy)
-            )
+            ).rounded()
             Color.clear
-                .onAppear { if insets != measured { insets = measured } }
-                .onChange(of: measured) { _, value in if insets != value { insets = value } }
+                .onAppear { apply(measured) }
+                .onChange(of: measured) { _, value in apply(value) }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    private func apply(_ value: ReservedRegionLayout.Insets) {
+        guard insets != value else {
+            held = nil
+            return
+        }
+        switch gate.decide(at: ProcessInfo.processInfo.systemUptime) {
+        case .apply:
+            held = nil
+            insets = value
+        case .trip, .hold:
+            if !loggedLoop {
+                loggedLoop = true
+                AppLog.warning(.uiLayoutLoop, "Reserved-region insets kept changing; held for a moment", [
+                    "view": "reserved_region", "changes": .int(RegionUpdateGate.maxChanges),
+                ])
+            }
+            let waiting = held != nil
+            held = value
+            guard !waiting else { return }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(RegionUpdateGate.window))
+                guard let latest = held else { return }
+                held = nil
+                apply(latest)
+            }
+        }
     }
 }
 

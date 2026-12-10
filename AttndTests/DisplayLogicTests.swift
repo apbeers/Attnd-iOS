@@ -282,6 +282,57 @@ final class DisplayLogicTests: XCTestCase {
         XCTAssertEqual(insets, .init())
     }
 
+    /// Why `ReservedRegionAvoiding` measures the space offered, never its padded content (the
+    /// build 214 watchdog kill, Dec 10, 2026): an 80 pt overlay under a 30 pt camera housing gets
+    /// a 30 pt top inset; padded, its content no longer fits, a container that grows to fit
+    /// (centred, so the housing moves down in its coordinates) sees the housing across its middle
+    /// and drops the inset, and the content fits again: the insets flip on every layout pass.
+    func testInsets_DependOnTheMeasuredContainer_SoTheProbeMustMeasureTheProposal() {
+        let proposed = ReservedRegionLayout.insets(
+            container: CGSize(width: 400, height: 80),
+            avoiding: [CGRect(x: 150, y: 0, width: 100, height: 30)]
+        )
+        XCTAssertEqual(proposed.top, 30)
+        // Grown 60 pt to fit, centred: the housing sits 30 pt lower in its coordinates.
+        let grown = ReservedRegionLayout.insets(
+            container: CGSize(width: 400, height: 140),
+            avoiding: [CGRect(x: 150, y: 30, width: 100, height: 30)]
+        )
+        XCTAssertEqual(grown, .init())
+    }
+
+    func testInsets_RoundedUpToWholePoints() {
+        let insets = ReservedRegionLayout.Insets(top: 29.0000001, leading: 410.4, bottom: 0.004, trailing: 12)
+        XCTAssertEqual(insets.rounded(), .init(top: 29, leading: 411, bottom: 0, trailing: 12))
+    }
+
+    func testRegionUpdateGate_AppliesUpToTheLimitThenTripsOnceThenHolds() {
+        var gate = RegionUpdateGate()
+        for i in 0..<RegionUpdateGate.maxChanges {
+            XCTAssertEqual(gate.decide(at: 100 + Double(i) * 0.01), .apply)
+        }
+        XCTAssertEqual(gate.decide(at: 100.5), .trip)
+        XCTAssertEqual(gate.decide(at: 100.6), .hold)
+        XCTAssertEqual(gate.decide(at: 100.99), .hold)
+        // A new window: changes apply again.
+        XCTAssertEqual(gate.decide(at: 101.0), .apply)
+    }
+
+    func testRegionUpdateGate_NormalFoldAndRotationChangesAlwaysApply() {
+        var gate = RegionUpdateGate()
+        // Unfold, fold, rotate: a few changes seconds apart.
+        for t in [10.0, 12.5, 13.6, 20.0, 20.9, 40.0] {
+            XCTAssertEqual(gate.decide(at: t), .apply)
+        }
+    }
+
+    func testRegionUpdateGate_ClockGoingBackStartsANewWindow() {
+        var gate = RegionUpdateGate()
+        for _ in 0..<RegionUpdateGate.maxChanges { _ = gate.decide(at: 50) }
+        XCTAssertEqual(gate.decide(at: 50), .trip)
+        XCTAssertEqual(gate.decide(at: 10), .apply)
+    }
+
 
     // MARK: - Offline media cache (API-007)
 

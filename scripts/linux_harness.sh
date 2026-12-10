@@ -48,6 +48,13 @@ done
   done
   echo '  static func caught(_ error: Error, _ cat: LogCategory, _ context: String, level: LogLevel = .error, _ fields: @autoclosure () -> LogFields = [:]) {}'
   echo '}'
+  # APIClient.swift (Security, Network) isn't compiled here: what JourneyProbe touches, inert.
+  echo 'enum ServerSwitch { static let productionHost = "attnd.app" }'
+  echo 'final class APIClient: Sendable {'
+  echo '  static let serverHost = ServerSwitch.productionHost'
+  echo '  static let shared = APIClient()'
+  echo '  func postJourneyMark(attendToken: String, step: String, detail: [String: String]) async -> Int { 0 }'
+  echo '}'
   awk '/^\/\/ MARK: - ISO 8601 parsing/{on=1} /^\/\/ MARK: - Deep links/{on=0} on' "$ROOT/Attnd/Helpers.swift"
 } > "$PKG/Sources/Attnd/LinuxShims.swift"
 for t in "${TESTS[@]}"; do cp "$ROOT/AttndTests/$t.swift" "$PKG/Tests/AttndTests/"; done

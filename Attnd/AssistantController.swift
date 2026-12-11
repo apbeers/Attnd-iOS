@@ -98,6 +98,9 @@ final class AssistantController {
     /// The plan's walking legs on real paths (MKDirections, per leg).
     let dayRoutes = DayRouteProvider()
 
+    /// API-033: turns reported in this chat ("Reported" instead of the report button); not kept.
+    private(set) var reportedTurns: Set<Int> = []
+
     @ObservationIgnored weak var appState: AppState?
     @ObservationIgnored private(set) var eventId: Int?
     @ObservationIgnored private var nextId = 1
@@ -112,6 +115,49 @@ final class AssistantController {
     private static let recent: TimeInterval = 5 * 60
 
     private var dispatcher: ActionDispatcher { ActionDispatcher(executor: AssistantExecutor(controller: self)) }
+
+    // MARK: - Report this answer (API-033)
+
+    /// The answer's visible text (nil: nothing to report, or no event loaded).
+    func reportableText(_ turn: Turn) -> String? {
+        guard !turn.streaming, let bundle = appState?.currentBundle else { return nil }
+        let text = AnswerReport.answerText(turn.blocks) { $0.name(bundle) }
+        return text.isEmpty ? nil : text
+    }
+
+    /// Sends the report in the background (one retry on a network error, nothing kept across launches) and marks
+    /// the turn reported at once: the sheet thanks the person whatever the result.
+    func report(_ turn: Turn, reason: AnswerReportReason?, note: String) {
+        guard let eventId, let appState, !ScreenshotMode.isActive, !reportedTurns.contains(turn.id),
+              let answer = reportableText(turn),
+              let request = AnswerReport.request(answer: answer, question: turn.input, reason: reason, note: note,
+                                                 deviceId: appState.deviceId, appVersion: APIClient.shared.appVersion)
+        else { return }
+        reportedTurns.insert(turn.id)
+        Task {
+            var result = "sent"
+            for attempt in 1...2 {
+                do {
+                    try await APIClient.shared.reportAnswer(eventId: eventId, request: request)
+                    result = "sent"
+                    break
+                } catch APIError.networkError(let message) {
+                    result = "failed"
+                    if attempt == 2 {
+                        AppLog.caught(APIError.networkError(message), .assistant, "answer_report", level: .notice)
+                    }
+                } catch {
+                    // The server refused it (400, 404, 429…) or answered an error: not retried.
+                    AppLog.caught(error, .assistant, "answer_report", level: .notice)
+                    if case APIError.serverError(let code) = error, code >= 500 { result = "failed" } else { result = "refused" }
+                    break
+                }
+            }
+            var fields: LogFields = ["result": .string(result), "answer_len": .int(request.answer.count)]
+            if let reason = request.reason { fields["reason"] = .string(reason) }
+            AppLog.info(.assistantReport, "Answer report \(result)", fields)
+        }
+    }
 
     // MARK: - Event
 
@@ -132,6 +178,7 @@ final class AssistantController {
         pageOpen = false
         pagePath = NavigationPath()
         transcript = []
+        reportedTurns = []
         focusPending = false
         draft = ""
         stage = nil

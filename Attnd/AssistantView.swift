@@ -562,11 +562,15 @@ private struct ProposalCard: View {
     }
 }
 
-/// One turn: what was typed (a right bubble), the done line, then the answer's components.
+/// One turn: what was typed (a right bubble), the done line, then the answer's components and, under an
+/// answer, "Report this answer" (API-033).
 private struct ChatTurnView: View {
     let turn: AssistantController.Turn
     /// The last turn's chips are above the composer instead.
     var hidesChips = false
+
+    @Environment(AppState.self) private var appState
+    @State private var reporting = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -594,7 +598,113 @@ private struct ChatTurnView: View {
                         .storyElement("assistant.answer", when: index == 0)
                 }
             }
+            if !ScreenshotMode.isActive, appState.assistant.reportableText(turn) != nil {
+                reportButton
+            }
         }
+        .sheet(isPresented: $reporting) {
+            AnswerReportSheet(turn: turn)
+        }
+    }
+
+    @ViewBuilder private var reportButton: some View {
+        HStack {
+            Spacer()
+            if appState.assistant.reportedTurns.contains(turn.id) {
+                Label("Reported", systemImage: "flag.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Button {
+                    reporting = true
+                } label: {
+                    Label("Report", systemImage: "flag")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Report this answer")
+            }
+        }
+    }
+}
+
+/// API-033: the reasons (one choice, none at first), an optional note, Send; then the thanks, whatever the
+/// result (the report goes in the background, `AssistantController.report`).
+private struct AnswerReportSheet: View {
+    let turn: AssistantController.Turn
+
+    @Environment(AppState.self) private var appState
+    @Environment(\.dismiss) private var dismiss
+    @State private var reason: AnswerReportReason?
+    @State private var note = ""
+    @State private var sent = false
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if sent {
+                    ContentUnavailableView {
+                        Label("Report sent", systemImage: "checkmark.circle")
+                    } description: {
+                        Text(AnswerReport.thanks)
+                    }
+                } else {
+                    Form {
+                        Section {
+                            ForEach(AnswerReportReason.allCases) { option in
+                                Button {
+                                    reason = reason == option ? nil : option
+                                } label: {
+                                    HStack {
+                                        Text(option.title)
+                                            .foregroundStyle(.primary)
+                                        Spacer()
+                                        if reason == option {
+                                            Image(systemName: "checkmark")
+                                                .foregroundStyle(Color.accentColor)
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .accessibilityAddTraits(reason == option ? .isSelected : [])
+                            }
+                        } header: {
+                            Text("What's wrong with this answer?")
+                        } footer: {
+                            Text("Answers are written by AI on this phone and can be wrong.")
+                        }
+                        Section("Note (optional)") {
+                            TextField("Tell us more", text: $note, axis: .vertical)
+                                .lineLimit(3...6)
+                                .onChange(of: note) { _, value in
+                                    if value.count > AnswerReport.noteLimit { note = String(value.prefix(AnswerReport.noteLimit)) }
+                                }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Report this answer")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if sent {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                    }
+                } else {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { dismiss() }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Send") {
+                            appState.assistant.report(turn, reason: reason, note: note)
+                            withAnimation { sent = true }
+                        }
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 

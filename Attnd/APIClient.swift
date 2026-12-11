@@ -304,6 +304,13 @@ final class APIClient: Sendable {
         return token
     }
 
+    // MARK: - Ask Attnd answer reports (API-033)
+
+    /// POST events/<id>/assistant/reports/ — "Report this answer" (the answer's text, the question, reason, note).
+    func reportAnswer(eventId: Int, request: AnswerReportRequest) async throws {
+        _ = try await post("events/\(eventId)/assistant/reports/", body: request)
+    }
+
     // MARK: - Usage (API-005)
 
     /// POST events/<id>/usage/ — anonymous, aggregated counts. Never includes a device ID.

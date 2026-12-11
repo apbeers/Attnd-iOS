@@ -14,9 +14,11 @@ owns:
   - "Attnd/PlanShare.swift"
   - "Attnd/WhyNot.swift"
   - "Attnd/LiveAssist.swift"
+  - "Attnd/AnswerReport.swift"
   - "Attnd/DayRoute*.swift"
   - "AttndTests/Assistant*.swift"
   - "AttndTests/ConversationContextTests.swift"
+  - "AttndTests/AnswerReportTests.swift"
   - "AttndTests/ComponentTests.swift"
   - "AttndTests/Plan*Tests.swift"
   - "scripts/assistant_eval/**"
@@ -108,6 +110,16 @@ the `assistant` App Store screenshot ([`docs/store.md`](../store.md)): screensho
   primaryRatio: 0.4)`, split on the fold, at the top of the cover only): the chat (`PlanChatStack`) and the last shown
   component large beside it (`LastComponentPane`, titled "My Schedule"); a tall inner display shows the chat alone.
   All state is the controller's, so folding mid-conversation keeps it.
+- **Report this answer** (API-033, shared spec §14a): under every answer turn with visible text (model and router
+  alike; not while it streams, not on the person's message or Your Day, never in screenshot mode) a small
+  **Report** flag button (`ChatTurnView.reportButton`, VoiceOver "Report this answer"; a button rather than a long
+  press, which the cards inside the answer use). It opens `AnswerReportSheet`: the four reasons as one optional
+  choice (`AnswerReportReason`), a note (≤ 1,000 characters), Cancel / **Send**; Send shows "Thanks, the Attnd team
+  will look at it." at once, whatever the result. `AssistantController.report` posts `events/<id>/assistant/reports/`
+  in the background (`answer` = `AnswerReport.answerText`: the text without `**`, each card / list / map / component
+  as its title and the names it shows; `question` = the turn's input; one retry on a network error, nothing kept
+  across launches), marks the turn **Reported** for this chat (`reportedTurns`) and logs `assistant.report`
+  (`result` sent / failed / refused, `reason`, `answer_len`; never the text).
 - **Share my schedule**: the My Schedule section's **Share** (QR) button and "share my schedule" →
   `ShareCard` with `AssistantController.shareLink("schedule")`.
 
@@ -135,7 +147,8 @@ the peek), all on `AssistantFixture` (`AssistantFixture.swift`, over `PlannerFix
 `AssistantEval.swift` (runner, grader), `AssistantEvalData.swift`, `AssistantEvalTests` (catalogue check and the
 critical questions in every run; the full router run with `ATTND_ASSISTANT_EVAL=router`, also in
 `scripts/linux_harness.sh`) and `AssistantEvalModelTests` (on a device with Apple Intelligence);
-`scripts/assistant_eval/` copies the shared catalogue and bundle. See [`docs/testing.md`](../testing.md).
+`scripts/assistant_eval/` copies the shared catalogue and bundle. `AnswerReportTests` (no fixture): the reported
+text and request (API-033). See [`docs/testing.md`](../testing.md).
 
 ## Differences from the shared rules
 

@@ -10,6 +10,7 @@ enum LogEvent: String, CaseIterable, Sendable {
     case assistantModelDownload = "assistant.model.download"
     case assistantModelStatus = "assistant.model.status"
     case assistantPromptTrimmed = "assistant.prompt_trimmed"
+    case assistantReport = "assistant.report"
     case assistantRequest = "assistant.request"
     case assistantTurn = "assistant.turn"
     case authAttestFailed = "auth.attest.failed"
@@ -142,6 +143,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .assistantModelDownload: return .assistant
         case .assistantModelStatus: return .assistant
         case .assistantPromptTrimmed: return .assistant
+        case .assistantReport: return .assistant
         case .assistantRequest: return .assistant
         case .assistantTurn: return .assistant
         case .authAttestFailed: return .auth
@@ -275,6 +277,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .assistantModelDownload: return .info
         case .assistantModelStatus: return .info
         case .assistantPromptTrimmed: return .debug
+        case .assistantReport: return .info
         case .assistantRequest: return .info
         case .assistantTurn: return .info
         case .authAttestFailed: return .warning
@@ -409,6 +412,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .assistantModelDownload: return ["state"]
         case .assistantModelStatus: return ["status"]
         case .assistantPromptTrimmed: return ["dropped"]
+        case .assistantReport: return ["result"]
         case .assistantRequest: return ["kind", "name", "ms", "ok"]
         case .assistantTurn: return ["path", "intent", "ms", "blocks"]
         case .authAttestFailed: return ["kind", "error"]
@@ -542,6 +546,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .assistantModelDownload: return ["state", "pct"]
         case .assistantModelStatus: return ["status", "reason"]
         case .assistantPromptTrimmed: return ["dropped", "tokens", "budget"]
+        case .assistantReport: return ["result", "reason", "answer_len"]
         case .assistantRequest: return ["kind", "name", "ms", "ok", "results", "query_len"]
         case .assistantTurn: return ["path", "intent", "ms", "blocks", "query_len", "fallback", "tool_calls"]
         case .authAttestFailed: return ["kind", "error", "domain", "code", "status", "retry_after_s"]

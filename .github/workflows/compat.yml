@@ -80,6 +80,36 @@ jobs:
         env:
           ATTND_SIM_OS_MAJOR: ${{ matrix.os }}
         run: bash scripts/ci/test.sh build "Build · iOS ${{ matrix.os }}"
+      # Run 8: the device booted before the build was gone by the tests ("Unable to boot device because we cannot
+      # determine the runtime bundle": the downloaded runtime's disk image was no longer mounted). Check it again
+      # and, if the runtime is missing, restart CoreSimulator (it mounts the runtime images again) and boot.
+      - name: iOS ${{ matrix.os }} simulator still there
+        timeout-minutes: 15
+        run: |
+          device=$(cat build/ci-device)
+          ready() { xcrun simctl list devices -j | python3 -c '
+          import json, sys
+          udid = sys.argv[1]
+          for runtime, devs in json.load(sys.stdin)["devices"].items():
+              for d in devs:
+                  if d["udid"] == udid:
+                      print(d.get("isAvailable"), d.get("state"), runtime)
+                      sys.exit(0 if d.get("isAvailable") else 1)
+          sys.exit(1)' "$device"; }
+          if ! ready; then
+            echo "::warning::The iOS ${{ matrix.os }} simulator lost its runtime; restarting CoreSimulator"
+            xcrun simctl runtime list -v || true
+            killall -9 com.apple.CoreSimulator.CoreSimulatorService 2>/dev/null || true
+            sleep 5
+            xcrun simctl list runtimes
+            ready
+          fi
+          for attempt in 1 2 3; do
+            xcrun simctl boot "$device" 2>/dev/null || true
+            if xcrun simctl bootstatus "$device" -b > /dev/null; then echo "Booted (attempt $attempt)"; exit 0; fi
+            sleep 10
+          done
+          exit 1
       - name: Unit tests
         timeout-minutes: 25
         env:

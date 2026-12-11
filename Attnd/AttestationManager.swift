@@ -8,6 +8,11 @@
 // The manager is an `actor` so concurrent token() calls are naturally serialised —
 // only one attestation flow runs at a time even if the first API calls race.
 //
+// Failures (NetworkPolicy.swift): the key is thrown away only when it's invalid (`DCError.invalidKey`, or the
+// server rejecting the attestation object), never on network, rate-limit or server trouble; after a failure no
+// new attestation starts for 10 min, doubling to 1 h (`AttestBackoff`). A 401 drops the JWT but never shortens
+// the wait; only a success resets it. Requests meanwhile go out with the static key (none in Release).
+//
 // Simulator / macOS support: DCAppAttestService.isSupported returns false on
 // simulators and macOS targets. In that case, token() returns nil and APIClient
 // falls back to the static ATTND_API_KEY from Info.plist.
@@ -23,6 +28,8 @@ enum AttestationManagerError: LocalizedError {
     case keyGenerationFailed(String)
     case attestationFailed(String)
     case networkError(String)
+    /// A recent attestation failed; the next one may start in this many seconds (`AttestBackoff`).
+    case backingOff(TimeInterval)
 
     var errorDescription: String? {
         switch self {
@@ -34,6 +41,8 @@ enum AttestationManagerError: LocalizedError {
             return "Attestation failed: \(msg)"
         case .networkError(let msg):
             return "Network error during attestation: \(msg)"
+        case .backingOff(let seconds):
+            return "Attestation failed recently; next try in \(Int(seconds.rounded())) s."
         }
     }
 }
@@ -55,6 +64,9 @@ actor AttestationManager {
 
     // Re-use inflight attestation instead of starting a second one in parallel
     private var inflightTask: Task<String, Error>?
+
+    /// Failed attestations in a row (in memory; a relaunch tries again at once).
+    private var backoff = AttestBackoff()
 
     // MARK: - Public API
 
@@ -78,36 +90,51 @@ actor AttestationManager {
             return try await existing.value
         }
 
+        // A recent failure: wait it out (callers fall back to the static key).
+        let now = Date.now
+        guard backoff.mayAttest(at: now) else {
+            throw AttestationManagerError.backingOff(backoff.remaining(at: now))
+        }
+
         let task = Task<String, Error> {
             let started = ContinuousClock.now
             AppLog.info(.authAttestStarted, "App Attest", ["kind": "app_attest"])
             do {
                 let t = try await self.attest()
                 self.inflightTask = nil
+                self.backoff.recordSuccess()
                 let ms = (ContinuousClock.now - started).wholeMilliseconds
                 AppLog.info(.authAttestFinished, "App Attest token in \(ms) ms", ["kind": "app_attest", "ms": .int(ms), "ok": true])
                 return t
             } catch {
-                // The failed task stays in place (callers fall back to the static key) until a
-                // 401 invalidates it, as before.
-                let ns = error as NSError
-                AppLog.warning(.authAttestFailed, "App Attest failed", [
-                    "kind": "app_attest", "error": .string(String(describing: error).prefix(120).description),
+                self.inflightTask = nil
+                let failure = (error as? AttestFlowError)?.failure ?? .network(offline: false)
+                if AttestKeyPolicy.countsTowardBackoff(failure) { self.backoff.recordFailure(at: .now) }
+                let underlying = (error as? AttestFlowError)?.underlying ?? error
+                let ns = underlying as NSError
+                var fields: LogFields = [
+                    "kind": "app_attest", "error": .string(String(describing: underlying).prefix(120).description),
                     "domain": .string(ns.domain), "code": .int(ns.code),
-                ])
-                throw error
+                    "retry_after_s": .int(Int(self.backoff.remaining(at: .now).rounded())),
+                ]
+                if case .server(let status, _) = failure { fields["status"] = .int(status) }
+                AppLog.warning(.authAttestFailed, "App Attest failed", fields)
+                throw (error as? AttestFlowError)?.error ?? error
             }
         }
         inflightTask = task
         return try await task.value
     }
 
-    /// Force-clears the stored JWT and re-attests.
-    /// Call this after receiving a 401 from the API so a fresh token is fetched.
-    func invalidateToken() {
+    /// Force-clears the stored JWT so the next `token()` re-attests.
+    /// Call this after receiving a 401 from the API. The backoff stays: returns false while it runs (no
+    /// fresh token can come now, so the caller shouldn't retry the request).
+    @discardableResult
+    func invalidateToken() -> Bool {
         AppLog.info(.authTokenExpired, "401: attestation token cleared", ["reason": "401"])
         KeychainHelper.delete(key: jwtKeychainKey)
         inflightTask = nil
+        return !isSupported || backoff.mayAttest(at: .now)
     }
 
     /// Drops the stored JWT before switching servers (each server signs its own tokens).
@@ -126,7 +153,7 @@ actor AttestationManager {
 
     private func attest() async throws -> String {
         // Step 1 — get or generate key
-        let keyId = try await resolvedKeyId()
+        var keyId = try await resolvedKeyId()
 
         // Step 2 — fetch a server nonce
         let nonce = try await fetchNonce()
@@ -135,27 +162,47 @@ actor AttestationManager {
         let nonceData = Data(nonce.utf8)
         let clientDataHash = Data(SHA256.hash(data: nonceData))
 
-        // Step 4 — call DCAppAttestService.attestKey
+        // Step 4 — call DCAppAttestService.attestKey. An invalid key (unknown to the Secure Enclave, or one
+        // Apple won't attest again) is replaced once at once; any other error keeps it for the next try.
         let attestationData: Data
         do {
-            attestationData = try await DCAppAttestService.shared.attestKey(
-                keyId, clientDataHash: clientDataHash
-            )
-        } catch {
-            // Invalid key — clear so a new one is generated next time
+            attestationData = try await attestKey(keyId, clientDataHash: clientDataHash)
+        } catch let error as AttestFlowError where error.failure == .attestKey(invalidKey: true) {
             Preferences.attestKeyId = nil
-            throw AttestationManagerError.attestationFailed(error.localizedDescription)
+            keyId = try await resolvedKeyId()
+            do {
+                attestationData = try await attestKey(keyId, clientDataHash: clientDataHash)
+            } catch let retry as AttestFlowError {
+                if AttestKeyPolicy.discardsKey(after: retry.failure) { Preferences.attestKeyId = nil }
+                throw retry
+            }
         }
 
         // Step 5 — exchange with our backend for a JWT
-        let jwt = try await sendAttestation(
-            keyId: keyId,
-            attestation: attestationData.base64EncodedString(),
-            nonce: nonce
-        )
+        let jwt: String
+        do {
+            jwt = try await sendAttestation(
+                keyId: keyId,
+                attestation: attestationData.base64EncodedString(),
+                nonce: nonce
+            )
+        } catch let error as AttestFlowError {
+            if AttestKeyPolicy.discardsKey(after: error.failure) { Preferences.attestKeyId = nil }
+            throw error
+        }
 
         KeychainHelper.save(key: jwtKeychainKey, value: jwt)
         return jwt
+    }
+
+    private func attestKey(_ keyId: String, clientDataHash: Data) async throws -> Data {
+        do {
+            return try await DCAppAttestService.shared.attestKey(keyId, clientDataHash: clientDataHash)
+        } catch {
+            let invalidKey = (error as? DCError)?.code == .invalidKey
+            throw AttestFlowError(.attestKey(invalidKey: invalidKey),
+                                  AttestationManagerError.attestationFailed(error.localizedDescription), cause: error)
+        }
     }
 
     private func resolvedKeyId() async throws -> String {
@@ -167,7 +214,8 @@ actor AttestationManager {
             Preferences.attestKeyId = newKeyId
             return newKeyId
         } catch {
-            throw AttestationManagerError.keyGenerationFailed(error.localizedDescription)
+            throw AttestFlowError(.keyGeneration, AttestationManagerError.keyGenerationFailed(error.localizedDescription),
+                                  cause: error)
         }
     }
 
@@ -177,20 +225,24 @@ actor AttestationManager {
         guard let url = URL(string: "\(attestBaseURL)/nonce/") else {
             throw AttestationManagerError.networkError("Invalid nonce URL")
         }
+        let data: Data
+        let response: URLResponse
         do {
-            let (data, _) = try await URLSession.shared.data(from: url)
-            guard
-                let json = try? JSONDecoder().decode([String: String].self, from: data),
-                let nonce = json["nonce"]
-            else {
-                throw AttestationManagerError.networkError("Malformed nonce response")
-            }
-            return nonce
-        } catch let error as AttestationManagerError {
-            throw error
+            (data, response) = try await URLSession.shared.data(from: url)
         } catch {
-            throw AttestationManagerError.networkError(error.localizedDescription)
+            throw AttestFlowError(.network(offline: Self.isOffline(error)),
+                                  AttestationManagerError.networkError(error.localizedDescription), cause: error)
         }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard
+            status == 200,
+            let json = try? JSONDecoder().decode([String: String].self, from: data),
+            let nonce = json["nonce"]
+        else {
+            let error = AttestationManagerError.networkError(status == 200 ? "Malformed nonce response" : "Nonce: HTTP \(status)")
+            throw AttestFlowError(.server(status: status, error: nil), error)
+        }
+        return nonce
     }
 
     private func sendAttestation(keyId: String, attestation: String, nonce: String) async throws -> String {
@@ -209,28 +261,33 @@ actor AttestationManager {
         ]
         req.httpBody = try? JSONEncoder().encode(body)
 
+        let data: Data
+        let response: URLResponse
         do {
-            let (data, response) = try await URLSession.shared.data(for: req)
-            guard
-                let http = response as? HTTPURLResponse,
-                http.statusCode == 200
-            else {
-                let serverMsg = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
-                    ?? "Attestation rejected"
-                throw AttestationManagerError.attestationFailed(serverMsg)
-            }
-            guard
-                let json = try? JSONDecoder().decode([String: String].self, from: data),
-                let jwt = json["token"]
-            else {
-                throw AttestationManagerError.attestationFailed("No token in server response")
-            }
-            return jwt
-        } catch let error as AttestationManagerError {
-            throw error
+            (data, response) = try await URLSession.shared.data(for: req)
         } catch {
-            throw AttestationManagerError.networkError(error.localizedDescription)
+            throw AttestFlowError(.network(offline: Self.isOffline(error)),
+                                  AttestationManagerError.networkError(error.localizedDescription), cause: error)
         }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else {
+            let serverMsg = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
+            throw AttestFlowError(.server(status: status, error: serverMsg),
+                                  AttestationManagerError.attestationFailed(serverMsg ?? "Attestation rejected (\(status))"))
+        }
+        guard
+            let json = try? JSONDecoder().decode([String: String].self, from: data),
+            let jwt = json["token"]
+        else {
+            throw AttestFlowError(.network(offline: false), AttestationManagerError.attestationFailed("No token in server response"))
+        }
+        return jwt
+    }
+
+    /// The device has no network at all (nothing reached a server): doesn't count toward the backoff.
+    private static func isOffline(_ error: Error) -> Bool {
+        guard let code = (error as? URLError)?.code else { return false }
+        return [.notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff].contains(code)
     }
 
     // MARK: - Token expiry
@@ -267,4 +324,21 @@ actor AttestationManager {
 
 private struct JWTPayloadPeek: Decodable {
     let exp: Int
+}
+
+/// A failed attestation step: what `AttestKeyPolicy` decides on, and the error callers see.
+private struct AttestFlowError: Error {
+    let failure: AttestKeyPolicy.Failure
+    let error: AttestationManagerError
+    /// The system's own error (logged with its domain and code), when there was one.
+    let cause: Error?
+
+    init(_ failure: AttestKeyPolicy.Failure, _ error: AttestationManagerError, cause: Error? = nil) {
+        self.failure = failure
+        self.error = error
+        self.cause = cause
+    }
+
+    /// What's logged and thrown on: the system's error when there is one, else ours.
+    var underlying: Error { cause ?? error }
 }

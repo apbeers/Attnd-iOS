@@ -8,6 +8,7 @@ owns:
   - "Attnd/Info.plist"
   - "Attnd/Attnd.entitlements"
   - "Attnd/Assets.xcassets/**"
+  - "Attnd/PrivacyInfo.xcprivacy"
   - "VERSION"
   - ".gitignore"
   - ".github/dependabot.yml"
@@ -38,6 +39,22 @@ shared:
 - **Targets**: `Attnd` (iPhone only, including iPhone Duo; all orientations; no iPad), `AttndAppClip` (`com.arcu.Attnd.clip`), `AttndWidgets` (widget extension `com.arcu.Attnd.widgets`, embedded in `Attnd` by the "Embed Foundation Extensions" copy phase, `bundle-base-path: plugins-directory`), `AttndClipWidgets` (widget extension `com.arcu.Attnd.clip.widgets`, embedded in `AttndAppClip` the same way: an App Clip may only embed extensions whose bundle id starts with its own, so it can't share `AttndWidgets`), `AttndTests`. Both widget extensions are the Live Activity only (the "Now & Next" Home Screen widget was removed), compile the same sources (the `AttndWidgets/` folder plus `LiveActivityModel.swift` / `LiveActivityIntents.swift`), use `Config/*.xcconfig` and have their own empty entitlements (`AttndWidgets/AttndWidgets.entitlements`, `AttndWidgets/AttndClipWidgets.entitlements`, both excluded from the synchronized folder's membership) so they don't inherit the app's
 - **Entitlements**: no WeatherKit (removed with the weather: WeatherKit isn't offered for App Clip App IDs) the **App Group `group.com.arcu.Attnd`** again (in `Attnd.entitlements` and `AttndAppClip.entitlements` only, not the widget extensions: the App Clip → full app handover, `AppHandover.swift`; the owner enabled it on both App IDs and regenerated the app, clip and widgets profiles). The app and the clip both have `aps-environment`, associated domains (`applinks:` / `appclips:`) and App Attest; the app also Time Sensitive Notifications. CI signs manually (see CI/CD → Signing); automatic signing with the API key had failed on the App Group.
 - **Build settings note**: the `Attnd` and `AttndAppClip` targets and both widget extensions run Xcode's App Intents metadata step (the Live Activity buttons are `LiveActivityIntent`s; don't skip it there). `LM_SKIP_METADATA_EXTRACTION = YES` is set only on `AttndTests`. **The app and the App Clip are identical** ("nothing in one that isn't in the other"): they compile the same source files (keep `project.xcproj` membership identical for `Attnd/compile-sources` and `AttndAppClip/compile-sources`), the clip defines no `APP_CLIP` condition and there is no `#if APP_CLIP` in the code; what still differs is listed under App Clip. CI prints a deduplicated warnings summary (`scripts/ci/warnings.py`) after every xcodebuild; keep it at zero.
+
+## Privacy manifest
+
+`Attnd/PrivacyInfo.xcprivacy` is one file in both the app's and the App Clip's resources (`Attnd/resources`,
+`AttndAppClip/resources`); `AttndWidgets/PrivacyInfo.xcprivacy` reaches both widget extensions through the
+synchronized folder. No tracking, no tracking domains. Required-reason APIs: **UserDefaults** `CA92.1` (the app's
+own defaults) and `1C8F.1` (the App Group `group.com.arcu.Attnd`, the clip → app handover); **file timestamps**
+`C617.1` (`contentModificationDate` of the app's own files: `ImageStore`'s cache pruning, `MetricKitReporter`'s
+queued reports); **system boot time** `35F9.1` (`ProcessInfo.systemUptime` in `FoldableLayout`'s `RegionUpdateGate`,
+elapsed time between layout updates). No disk-space or keyboard APIs. Collected, none linked to identity or used
+for tracking: crash data, performance data, other diagnostic data (MetricKit reports, perf counts and error logs,
+`docs/logging.md`; app functionality), product interaction (`usage/` counts; analytics), device ID (the app's own
+random device id, for join and push; app functionality) and coarse location (nearby search, rounded to about 1 km
+before it is sent; app functionality). The widget extensions declare nothing (they read only the activity's state
+and send nothing). A new required-reason API or a new upload updates the manifest, `docs/logging.md` → App Privacy
+and App Store Connect's App Privacy answers together.
 
 ## App icon
 

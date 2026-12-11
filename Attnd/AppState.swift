@@ -104,6 +104,9 @@ final class AppState {
 
     private(set) var isLoading = false
     private(set) var loadError: String?
+    /// API-025: why the server refused the last join (an unpaid event's free limit), shown on the launch
+    /// screen; cleared by the next join.
+    private(set) var joinRefusal: String?
     /// Why the last refresh failed (nil after a success); drives the floating offline badge.
     private(set) var refreshProblem: RefreshProblem? {
         didSet {
@@ -294,9 +297,15 @@ final class AppState {
                 registrationFailed: pushRegistrationFailed,
                 silentPushAllowed: LiveRefreshPolicy.declaresSilentPush(Bundle.main.infoDictionary)
             ),
-            lastRefreshFailed: refreshProblem != nil
+            failures: refreshProblem == nil ? 0 : refreshFailures,
+            jitterUnit: refreshJitterUnit
         )
     }
+
+    /// Failed bundle refreshes in a row (the retry backoff, `LiveRefreshPolicy`); a success resets it.
+    private(set) var refreshFailures = 0
+    /// The retry's jitter, drawn once per failure (the poll's task restarts when the interval changes).
+    @ObservationIgnored private var refreshJitterUnit = 0.5
 
     // MARK: - Preferences (persisted)
 
@@ -870,6 +879,7 @@ final class AppState {
             deleteSavedEvent()
         }
         AppLog.notice(.lifecycleEventJoined, "Joined event \(event.id)", ["event_id": .int(event.id), "via": .string(via)])
+        joinRefusal = nil
         if pendingLeaveEventIds.contains(event.id) { pendingLeaveEventIds.removeAll { $0 == event.id } }
         savedEventCode = event.eventCode
         currentEvent = event
@@ -896,10 +906,31 @@ final class AppState {
                 previewEventId = event.id
                 updatePreviewPolling()
             }
+        } catch APIError.eventFull(let message) {
+            // API-025: the server didn't register this device (an unpaid event's free limit). Back to the
+            // launch screen with its message; never retried on its own (the user can try again there).
+            AppLog.warning(.uiErrorShown, "Join refused: the event is full on its free trial",
+                           ["kind": "join", "status": 409])
+            guard currentEvent?.id == event.id else { return }
+            refuseJoin(message)
         } catch {
             // Retried later; the bundle works without it.
             AppLog.caught(error, .net, "join", level: .warning)
         }
+    }
+
+    /// API-025: leaves the event on this phone only (the server never registered it) and shows why.
+    private func refuseJoin(_ message: String) {
+        AppLog.notice(.lifecycleEventLeft, "Join refused: back to the launch screen",
+                      ["event_id": .int(currentEvent?.id ?? 0), "reason": "event_full_free"])
+        previewEventId = nil
+        updatePreviewPolling()
+        usage.flush()
+        savedEventCode = nil
+        currentEvent = nil
+        resetContent()
+        deleteSavedEvent()
+        joinRefusal = message
     }
 
     func leaveEvent() async {
@@ -995,6 +1026,7 @@ final class AppState {
         liveActivitySettings = nil
         loadError = nil
         refreshProblem = nil
+        refreshFailures = 0
         lastRefreshed = nil
         hasAppliedDefaultTab = false
         mapNavigation.reset()
@@ -1059,6 +1091,7 @@ final class AppState {
             // Avoid needless observation churn from the polls.
             if loadError != nil { loadError = nil }
             if refreshProblem != nil { refreshProblem = nil }
+            if refreshFailures != 0 { refreshFailures = 0 }
             switch result {
             case .updated(let bundle, let newEtag, let data):
                 let previous = contentVersion
@@ -1093,6 +1126,8 @@ final class AppState {
             guard currentEvent?.id == eventId else { return }
             // Saved content stays on screen; the badge shows the last successful refresh.
             loadError = error.localizedDescription
+            refreshJitterUnit = Double.random(in: 0...1)
+            refreshFailures += 1
             refreshProblem = RefreshProblem(error)
         }
     }

@@ -306,8 +306,13 @@ final class BusinessLogicTests: XCTestCase {
     func testLiveRefreshInterval_DependsOnPush() {
         XCTAssertEqual(LiveRefreshPolicy.interval(canReceivePush: true), .seconds(300))
         XCTAssertEqual(LiveRefreshPolicy.interval(canReceivePush: false), .seconds(60))
-        XCTAssertEqual(LiveRefreshPolicy.interval(canReceivePush: true, lastRefreshFailed: true), .seconds(15))
-        XCTAssertEqual(LiveRefreshPolicy.interval(canReceivePush: false, lastRefreshFailed: true), .seconds(15))
+        // After failed refreshes: 15 s with or without push, doubling to 5 min, ±20 % (Android's LiveUpdatesTest).
+        XCTAssertEqual(LiveRefreshPolicy.interval(canReceivePush: true, failures: 1), .seconds(15))
+        XCTAssertEqual(LiveRefreshPolicy.interval(canReceivePush: false, failures: 1), .seconds(15))
+        XCTAssertEqual(LiveRefreshPolicy.interval(canReceivePush: true, failures: 2), .seconds(30))
+        XCTAssertEqual(LiveRefreshPolicy.interval(canReceivePush: false, failures: 9), .seconds(300))
+        XCTAssertEqual(LiveRefreshPolicy.interval(canReceivePush: true, failures: 0), .seconds(300))
+        XCTAssertEqual(LiveRefreshPolicy.interval(canReceivePush: true, failures: 1, jitterUnit: 0), .seconds(12))
     }
 
     func testCanReceivePush_NeedsTokenAndRegistration() {

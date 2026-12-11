@@ -170,8 +170,10 @@ camera settle with the pins.
 
 ## App Privacy
 
-App Store Connect → Diagnostics: Crash data, Performance data, Other diagnostic data: not linked to identity, not
-used for tracking.
+App Store Connect → Diagnostics: Crash data, Performance data, Other diagnostic data; Usage Data: Product
+interaction (`usage/` counts); Identifiers: Device ID (the app's own random id); Location: Coarse location (nearby
+search, rounded to about 1 km). None linked to identity, none used for tracking. The privacy manifest declares the
+same (`Attnd/PrivacyInfo.xcprivacy`, [stack](stack.md) → Privacy manifest).
 
 ## Differences from the shared rules
 

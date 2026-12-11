@@ -34,7 +34,8 @@ struct LaunchScreen: View {
     var body: some View {
         NavigationStack {
             List {
-                if let joinError {
+                // Ours, or the server's when it refused the join (API-025: an unpaid event's free limit).
+                if let joinError = joinError ?? appState.joinRefusal {
                     Section {
                         Label(joinError, systemImage: "exclamationmark.triangle")
                             .font(.footnote)

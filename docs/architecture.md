@@ -36,6 +36,7 @@ LaunchScreen
 │
 Join event
 ├── POST events/<id>/join/ {device_id, platform: "ios", push_token, app_version}
+│   └── 409 event_full_free (API-025) → back to LaunchScreen with the server's message, no retry
 └── GET events/<id>/bundle/ (If-None-Match, X-Device-Id)
 │
 ContentView (TabLayout: display.tabs — Map · Places · Schedule · Flyer · Updates, default_tab)
@@ -43,7 +44,7 @@ ContentView (TabLayout: display.tabs — Map · Places · Schedule · Flyer · U
 ├── Bundle refetched on: foreground, pull-to-refresh, a content_updated push with a newer
 │   content_version (random 0–10 s delay; foreground or background), notification pushes,
 │   and a fallback poll while active: 60 s without a push token,
-│   5 min with one, 15 s after a failed refresh (304 when unchanged)
+│   5 min with one, after failed refreshes 15 s doubling to 5 min ±20 % (304 when unchanged)
 ├── Every applied bundle → saved to disk + images prefetched + search index rebuilt;
 │   a 404 → event forgotten
 ├── POST events/<id>/usage/ (anonymous counts): every ~60 s with pending data, on background
@@ -73,6 +74,25 @@ Leave event (or switch)
 ## Offline (backend down during the event)
 
 Once the event was loaded, everything works with no server: the saved bundle opens at launch before any network (a deep link waits for it, so `/join/` and `/p/` links to the joined event need no lookup), all tabs, search, the plan page (router, planner, proposals, undo, the day summaries; the model is on-device), API-018 context (part of the saved bundle JSON), likes, Live Activity content and reminders (local), cached images and flyer, share links / QR (built locally), Options. Requests never block the UI and never clear local state (only a bundle 404, leaving or switching does). Queued until the server answers again: the join (after the next successful refresh), `POST devices/` (`deviceSyncPending`, same), `POST leave/` (`pref.pendingLeaves`, at launch and after a refresh), usage counts (one retry, then dropped), diagnostics logs and MetricKit reports (on disk). Needs the network by nature: map tiles (MapKit; pins and estimates still show), MKDirections routes (dashed estimate instead), joining a new event, nearby events, App Attest. Server work that must survive an outage goes through `AppState.retryPendingServerWork`.
+
+## App Attest (`AttestationManager.swift`)
+
+Production builds authenticate with an App Attest JWT (attnd-web `docs/system/auth-and-links.md`): key (kept in
+`pref.attestKeyId`), server nonce, `attestKey`, `POST /api/v1/attest/ios/` → JWT in the Keychain, reused until 60 s
+before `exp`. One attestation at a time (an actor, concurrent callers share the task). Failures
+(`NetworkPolicy.swift`, `NetworkPolicyTests`):
+- **The key is thrown away only when it is invalid** (`AttestKeyPolicy`): `DCError.invalidKey` (replaced once at
+  once, in the same attempt, then attested again) or the server rejecting the attestation object (a `400` that isn't
+  about the nonce or the body). `serverUnavailable` and other `attestKey` errors, offline, timeouts, `429` and `5xx`
+  keep it (Apple: retry later with the same key).
+- **Backoff** (`AttestBackoff`, in memory): after a failure no new attestation starts for 10 min, then 20, 40, at
+  most 60 min while they keep failing; `token()` throws `backingOff` meanwhile, so requests go out with the static
+  key (none in Release). A 401 drops the JWT (`invalidateToken`) but never shortens the wait, and `APIClient` doesn't
+  resend the request while it runs (no fresh token can come); only a success resets it. A device with no network at
+  all (`notConnectedToInternet`, `dataNotAllowed`, `internationalRoamingOff`) doesn't start the wait: nothing reached
+  a server, and the venue's signal coming back must not leave the phone without a token for 10 min. A relaunch tries
+  again at once.
+- Logged `auth.attest.failed` with `domain`, `code`, `status` (the server's) and `retry_after_s`.
 
 ## Device Identity
 

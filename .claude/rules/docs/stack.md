@@ -5,6 +5,7 @@ paths:
   - "Attnd/Info.plist"
   - "Attnd/Attnd.entitlements"
   - "Attnd/Assets.xcassets/**"
+  - "Attnd/PrivacyInfo.xcprivacy"
   - "VERSION"
   - ".gitignore"
   - ".github/dependabot.yml"

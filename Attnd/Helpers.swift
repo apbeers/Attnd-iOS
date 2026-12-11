@@ -250,11 +250,15 @@ enum LiveRefreshPolicy {
     static let withoutPush: Duration = .seconds(60)
     /// Push works: a slow safety poll in case a silent push is dropped or throttled.
     static let withPush: Duration = .seconds(5 * 60)
-    /// The last refresh failed (offline): try again sooner, so the offline badge clears quickly.
-    static let afterFailure: Duration = .seconds(15)
+    /// The first retry after a failed refresh (offline, server down), so the offline badge clears quickly;
+    /// further failures in a row back off from it (`RetryBackoff.refreshRetry`: doubling to 5 min, ±20 %).
+    static let afterFailure: Duration = .seconds(RetryBackoff.refreshFirst)
 
-    static func interval(canReceivePush: Bool, lastRefreshFailed: Bool = false) -> Duration {
-        if lastRefreshFailed { return afterFailure }
+    /// 5 min with push, 60 s without; after `failures` failed refreshes in a row the retry backoff instead
+    /// (`jitterUnit`: a uniform random number in 0…1, drawn once per failure so the interval stays put
+    /// between failures). A success resets `failures`; pull to refresh never waits for this.
+    static func interval(canReceivePush: Bool, failures: Int = 0, jitterUnit: Double = 0.5) -> Duration {
+        if failures > 0 { return .milliseconds(Int((RetryBackoff.refreshRetry(failures: failures, unit: jitterUnit) * 1000).rounded())) }
         return canReceivePush ? withPush : withoutPush
     }
 

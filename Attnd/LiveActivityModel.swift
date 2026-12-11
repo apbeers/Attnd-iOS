@@ -455,5 +455,5 @@ enum ClockText {
     }
 
     /// A "0" that starts a number and is followed by one digit and the time separator (a constant pattern).
-    nonisolated(unsafe) private static let padded = try? NSRegularExpression(pattern: #"(?<![0-9])0(?=[0-9][:.])"#)
+    private static let padded = try? NSRegularExpression(pattern: #"(?<![0-9])0(?=[0-9][:.])"#)
 }

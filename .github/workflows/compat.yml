@@ -2,6 +2,11 @@
 # and tests on the newest simulator only. This manual workflow builds once per iOS major with Xcode
 # 27.2 (the JSON project needs 27.2, so the iOS 26 SDK itself can't build it) and runs the unit tests
 # on an iOS 26 and an iOS 27 iPhone simulator; the iOS 26 runtime is downloaded when the image lacks it.
+# A downloaded runtime's first boot builds its dyld shared cache, minutes of full CPU: it used to happen
+# in the background during the build, and the iOS 26 job lost its runner or hung in the tests until the
+# 60-min limit (runs 1–7). Now the cache is built and the simulator booted in the runtime step, before
+# the build, and each step has its own time limit so a hang fails at the step that hangs.
+# Builds and tests only: nothing is archived or uploaded.
 # Manual runs need this file on the default branch (main).
 name: iOS 26 / 27 check
 
@@ -16,7 +21,7 @@ jobs:
   test:
     name: Unit tests · iOS ${{ matrix.os }}
     runs-on: ${{ vars.MACOS_RUNNER || 'xcode-27' }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -28,10 +33,13 @@ jobs:
           XCODE_VERSION: ${{ vars.XCODE_VERSION || '27.2' }}
         run: bash scripts/ci/select_xcode.sh
       - name: iOS ${{ matrix.os }} simulator runtime
+        timeout-minutes: 40
         run: |
+          downloaded=0
           if ! xcrun simctl list runtimes | grep -q "iOS ${{ matrix.os }}\."; then
             echo "Downloading the iOS ${{ matrix.os }} runtime"
             xcodebuild -downloadPlatform iOS -buildVersion "${{ matrix.os }}.0" || xcodebuild -downloadPlatform iOS
+            downloaded=1
           fi
           xcrun simctl list runtimes
           runtime=$(xcrun simctl list runtimes -j | python3 -c '
@@ -43,11 +51,37 @@ jobs:
             type=$(xcrun simctl list devicetypes -j | python3 -c 'import json,sys; t=[d for d in json.load(sys.stdin)["devicetypes"] if d["name"].startswith("iPhone") and "Pro" in d["name"]]; print(t[-1]["identifier"])')
             xcrun simctl create "iPhone (iOS ${{ matrix.os }})" "$type" "$runtime"
           fi
+          if [ "$downloaded" = 1 ]; then
+            # The new runtime's dyld shared cache, built now rather than by the first boot during the build.
+            started=$(date +%s)
+            xcrun simctl runtime dyld_shared_cache update "$runtime" || echo "::warning::dyld_shared_cache update failed; the first boot builds it"
+            echo "dyld shared cache: $(( $(date +%s) - started )) s"
+          fi
+          # Boot the iPhone test.sh will pick (the newest of this iOS major) and wait for it, so the build
+          # and the tests don't share the runner with a cold boot.
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          best = None
+          for runtime, devs in json.load(sys.stdin)["devices"].items():
+              m = re.search(r"iOS-(\d+)-(\d+)", runtime)
+              if not m or m.group(1) != "${{ matrix.os }}":
+                  continue
+              ver = (int(m.group(1)), int(m.group(2)))
+              for d in devs:
+                  if d["name"].startswith("iPhone") and (best is None or ver > best[0]):
+                      best = (ver, d["udid"])
+          print(best[1] if best else "")')
+          started=$(date +%s)
+          xcrun simctl boot "$device" 2>/dev/null || true
+          xcrun simctl bootstatus "$device" -b > /dev/null
+          echo "Booted $device in $(( $(date +%s) - started )) s"
       - name: Build for testing
+        timeout-minutes: 25
         env:
           ATTND_SIM_OS_MAJOR: ${{ matrix.os }}
         run: bash scripts/ci/test.sh build "Build · iOS ${{ matrix.os }}"
       - name: Unit tests
+        timeout-minutes: 25
         env:
           ATTND_SIM_OS_MAJOR: ${{ matrix.os }}
         run: bash scripts/ci/test.sh unit "Unit tests · iOS ${{ matrix.os }}"

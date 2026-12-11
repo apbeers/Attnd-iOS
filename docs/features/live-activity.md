@@ -90,7 +90,8 @@ the App Store screenshot's activity (below).
     the buttons. StandBy uses it too. End of day: "That's a wrap for today".
   - **Dynamic Island**: compact leading = Now's name (short), trailing = Next's countdown; where
     `isDynamicIslandLimitedInWidth` (iPhone Duo's vertical island on the outer right edge, behind `IOS27_SDK`) a
-    progress ring and Next's clock time; the trailing region is never empty. Minimal: progress ring or icon. Expanded:
+    progress ring and Next's clock time (`ActivityStyle.shortClock`, unpadded by `ClockText`: "4:30", never iOS
+    26.0's "04:30" in 12-hour locales); the trailing region is never empty. Minimal: progress ring or icon. Expanded:
     Now on top, Next with countdown, Then, the buttons; or the urgent block.
   - **Apple Watch Smart Stack and CarPlay**: `.supplementalActivityFamilies([.small])`, two lines (Now / Next); never an
     empty first line (the event's name), the countdown shrinks to fit, the hint while nothing is next.

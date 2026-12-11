@@ -50,7 +50,7 @@ struct LiveActivityScreenshotView: View {
         return VStack(spacing: 0) {
             Text(now.formatted(date))
                 .font(.title3.weight(.semibold))
-            Text(now.formatted(time))
+            Text(ClockText.unpadded(now.formatted(time), locale: .current))
                 .font(.system(size: 96, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .minimumScaleFactor(0.5)

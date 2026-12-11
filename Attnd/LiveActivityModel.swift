@@ -431,3 +431,29 @@ enum LiveActivityLink: Hashable, Sendable {
         }
     }
 }
+
+// MARK: - Clock without AM/PM
+
+/// "4:30" for `.hour(.defaultDigits(amPM: .omitted))`: iOS 26.0 pads the hour in 12-hour locales ("04:30", found by
+/// the iOS 26 CI job's GlanceTests), later releases don't. Here (the app, the clip and the widget extensions all
+/// compile this file) so every short clock reads the same on every iOS version.
+enum ClockText {
+    /// The locale writes a 12-hour clock: 13:00 doesn't come out as "13".
+    static func uses12HourClock(_ locale: Locale) -> Bool {
+        var style = Date.FormatStyle.dateTime.hour()
+        style.timeZone = TimeZone(identifier: "UTC") ?? .current
+        style.locale = locale
+        return !Date(timeIntervalSince1970: 13 * 3600).formatted(style).contains("13")
+    }
+
+    /// Drops the hour's zero padding in a 12-hour locale ("04:30" → "4:30", "Sun 04:30" → "Sun 4:30"); 24-hour
+    /// locales keep theirs ("04:30").
+    static func unpadded(_ text: String, locale: Locale) -> String {
+        guard uses12HourClock(locale), let padded else { return text }
+        let range = NSRange(text.startIndex..., in: text)
+        return padded.stringByReplacingMatches(in: text, range: range, withTemplate: "")
+    }
+
+    /// A "0" that starts a number and is followed by one digit and the time separator (a constant pattern).
+    nonisolated(unsafe) private static let padded = try? NSRegularExpression(pattern: #"(?<![0-9])0(?=[0-9][:.])"#)
+}

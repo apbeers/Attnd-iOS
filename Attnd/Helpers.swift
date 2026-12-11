@@ -90,7 +90,7 @@ enum EventTimeFormat {
         var style = Date.FormatStyle.dateTime.hour(.defaultDigits(amPM: .omitted)).minute()
         style.timeZone = timeZone
         style.locale = locale
-        return date.formatted(style)
+        return ClockText.unpadded(date.formatted(style), locale: locale)
     }
 
     /// "Sun 10:00" (weekday + clock without AM/PM).
@@ -98,7 +98,7 @@ enum EventTimeFormat {
         var style = Date.FormatStyle.dateTime.weekday(.abbreviated).hour(.defaultDigits(amPM: .omitted)).minute()
         style.timeZone = timeZone
         style.locale = locale
-        return date.formatted(style)
+        return ClockText.unpadded(date.formatted(style), locale: locale)
     }
 
     /// "7:30 PM" today (in the event's zone), otherwise "Sat 7:30 PM".

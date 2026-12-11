@@ -149,7 +149,7 @@ final class AssistantController {
                 } catch {
                     // The server refused it (400, 404, 429…) or answered an error: not retried.
                     AppLog.caught(error, .assistant, "answer_report", level: .notice)
-                    if case APIError.serverError(let code) = error, code >= 500 { result = "failed" } else { result = "refused" }
+                    if case .serverError(let code)? = error as? APIError, code >= 500 { result = "failed" } else { result = "refused" }
                     break
                 }
             }

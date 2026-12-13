@@ -36,9 +36,10 @@ struct OnboardingView: View {
     /// else the built-in cards. The plan card needs the on-device model either way.
     private var serverLayout: OnboardingLayout? { OnboardingLayout.of(appState.layoutSections(.onboarding)) }
 
+    /// API-034: no Location card (and no map line on the intro) when the event has no map.
     private var cards: [Card] {
         guard let layout = serverLayout else {
-            var cards: [Card] = [.intro, .location, .notifications]
+            var cards: [Card] = appState.hasMap ? [.intro, .location, .notifications] : [.intro, .notifications]
             if hasPlanCard { cards.append(.plan) }
             return cards
         }
@@ -46,7 +47,7 @@ struct OnboardingView: View {
             switch card {
             case .intro: return .intro
             case .welcome: return .welcome
-            case .location: return .location
+            case .location: return appState.hasMap ? .location : nil
             case .notifications: return .notifications
             case .lockScreen: return .lockScreen
             case .plan: return hasPlanCard ? .plan : nil
@@ -157,7 +158,9 @@ struct OnboardingView: View {
             }
         case .intro:
             CardLayout(systemImage: "sparkles", title: "Your event, in your pocket") {
-                FeatureRow(systemImage: "map", text: "Find every stage, stand and place on the map.")
+                if appState.hasMap {
+                    FeatureRow(systemImage: "map", text: "Find every stage, stand and place on the map.")
+                }
                 FeatureRow(systemImage: "calendar", text: "See what's on now and next, with live countdowns.")
                 FeatureRow(systemImage: "bell", text: "Get the organizers' updates the moment they're sent.")
                 FeatureRow(systemImage: "magnifyingglass", text: "Search everything with the button in the corner.")

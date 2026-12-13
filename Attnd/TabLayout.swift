@@ -8,6 +8,8 @@
 //     so never a More tab. No My plan tab and no Explore tab: the plan is the plan page, a
 //     full-screen cover opened by the floating "My plan" button on every tab (AssistantView.swift).
 //   - The tab selected after joining: `default_tab` when listed, else Map, else the first.
+//   - No Map tab when the event has no map (API-034, `EventBundle.hasMap`: `display.map`, else any
+//     place with a valid coordinate), even when listed or by default.
 //   - Home (API-024): always on, first and the default tab (owner, Nov 21, 2026; `withHome`), the
 //     event's `home` layout sections (`HomeTab` in ScreenLayoutViews.swift). Screenshot mode has
 //     the same tabs (Home included since Nov 30, 2026: the store screenshots start with Home) and
@@ -26,9 +28,16 @@ struct TabLayout: Hashable, Sendable {
     var defaultTab: EventTab
 
     /// The app's tabs. `withHome: false` gives the event's own tabs before the Home rule (Home
-    /// dropped), only to test the base rules.
-    static func resolve(_ display: DisplayConfig, hasFlyer: Bool, withHome: Bool = true) -> TabLayout {
+    /// dropped), only to test the base rules. `hasMap: false` (API-034, a schedule-only event:
+    /// `EventBundle.hasMap`) leaves out the Map tab, listed or default.
+    static func resolve(_ display: DisplayConfig, hasFlyer: Bool, hasMap: Bool = true, withHome: Bool = true) -> TabLayout {
         var display = display
+        if !hasMap {
+            let listed = (display.tabs?.isEmpty == false ? display.tabs! : display.resolvedTabs(hasFlyer: hasFlyer)).filter { $0 != .map }
+            // Nothing left (only the Map was listed): Home (added below) and the Schedule.
+            display.tabs = listed.filter { $0 != .home }.isEmpty ? listed + [.schedule] : listed
+            if display.defaultTab == .map { display.defaultTab = nil }
+        }
         if !withHome, let tabs = display.tabs {
             display.tabs = tabs.filter { $0 != .home }
             if display.defaultTab == .home { display.defaultTab = nil }

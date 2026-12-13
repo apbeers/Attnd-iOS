@@ -88,7 +88,8 @@ roles, status pills, swipe to dismiss, the in-app banner) are in
   `OnboardingLayout`.
 - **Tabs** (`TabLayout.swift`): `TabLayout.resolve(_:hasFlyer:screenshotMode:)`, `withHome()`, `title(_:screenshotMode:)`,
   `optionsTab`; `MapNavigation` is the Map tab's stack. `DisplayConfig` (`Models.swift`) holds the defaults and
-  `maxTabs` (5); `tab_view` sends `home` for Home. Tests `TabLayoutTests`. The tab bar is the system's (`TabView`;
+  `maxTabs` (5); `tab_view` sends `home` for Home. No Map tab when the event has no map (API-034 `display.map`,
+  `EventBundle.hasMap`). Tests `TabLayoutTests`. The tab bar is the system's (`TabView`;
   [`features/liquid-glass.md`](features/liquid-glass.md)).
 - **Theme** (`ThemeColors.swift`): `Event.theme` / `EventTheme` (`Models.swift`, `HexColor`); `ThemePalette.dynamic`
   makes a light / dark `UIColor`; `AppState.tintColor` (theme primary, else `accentHex`; nil = the asset

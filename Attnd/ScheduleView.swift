@@ -548,7 +548,8 @@ struct ItemDetailHeader: View {
     }
 }
 
-/// The item's place (the renderer's `place_link`): a link to it with the distance, or "General".
+/// The item's place (the renderer's `place_link`): a link to it with the distance, or "General";
+/// nothing for an item without a place in an event without places (API-034, schedule-only).
 struct ItemPlaceLink: View {
     let item: ScheduleItem
     let section: Component
@@ -556,6 +557,14 @@ struct ItemPlaceLink: View {
     @Environment(AppState.self) private var appState
 
     var body: some View {
+        if appState.location(id: item.locationId) == nil, item.locationName == nil, appState.locations.isEmpty {
+            EmptyView()
+        } else {
+            placeSection
+        }
+    }
+
+    private var placeSection: some View {
         Section(section.title ?? "Location") {
             if let location = appState.location(id: item.locationId) {
                 NavigationLink(value: location) {

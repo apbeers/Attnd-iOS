@@ -406,6 +406,11 @@ final class LiveFollowTests: XCTestCase {
         XCTAssertEqual(decorated.buttons, ["map"])
         XCTAssertEqual(decorated.staleText, "Open the app")
         XCTAssertNil(decorated.lateState)
+        // API-034: the Map button only for a place the Map tab can show (Android's case too).
+        let place = try XCTUnwrap((state.next ?? state.current)?.locationId)
+        XCTAssertNil(LiveActivityPlanner.decorate(state, day: mine, settings: nil, hasMine: true, late: nil, mapPlaces: [place]).buttons)
+        XCTAssertEqual(LiveActivityPlanner.decorate(state, day: mine, settings: nil, hasMine: true, late: nil, mapPlaces: []).buttons, ["skip"])
+        XCTAssertEqual(LiveActivityPlanner.decorate(state, day: mine, settings: organizer, hasMine: true, late: nil, mapPlaces: []).buttons, [])
     }
 
     func testDecorate_RunningLateFromMySchedulesDayView() throws {

@@ -150,6 +150,12 @@ critical questions in every run; the full router run with `ATTND_ASSISTANT_EVAL=
 `scripts/assistant_eval/` copies the shared catalogue and bundle. `AnswerReportTests` (no fixture): the reported
 text and request (API-033). See [`docs/testing.md`](../testing.md).
 
+**Schedule-only events** (API-034, the same rules and words as Android's; `AssistantRouterTests.testScheduleOnlyEvent`):
+"what's on" adds "Show the map" only when the Map tab is shown (`EventBundle.showsMapTab`); "how far is X" for a place
+without a coordinate says "X has no map location." (not "Turn on location…"); "show X on the map" needs a coordinate
+("X has no place on the map."); "near me" with no place on the map says "This event has no map." (with the matching
+places, unsorted, when the words name some); "show the map" without a Map tab says "This event has no map.".
+
 ## Differences from the shared rules
 
 - **Session and native tools** instead of Android's JSON protocol: the model keeps its own transcript, so kept-session

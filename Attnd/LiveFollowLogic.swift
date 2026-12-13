@@ -313,17 +313,22 @@ enum LiveActivityPlanner {
     /// schedule (`hasMine` false), and running late for My schedule's next item (assistant spec §6,
     /// `LiveAssist.runningLate` over My schedule's day view): `leave_by`, `late_state` and the walk
     /// minutes, only while following My schedule and when the late item is Next (Android's
-    /// `LiveFollow.decorate`).
+    /// `LiveFollow.decorate`). API-034: the Map button only when its place (Next's, else Now's) is in
+    /// `mapPlaces`, the places the map can show (`EventBundle.canShowOnMap`; nil = no check).
     static func decorate(
         _ content: EventActivityAttributes.ContentState,
         day: FollowDay,
         settings: LiveActivitySettings?,
         hasMine: Bool,
-        late: RunningLate?
+        late: RunningLate?,
+        mapPlaces: Set<Int>? = nil
     ) -> EventActivityAttributes.ContentState {
         var result = content
         let settings = settings ?? .defaults
         result.buttons = settings.buttons == nil ? nil : settings.activityButtons
+        if let mapPlaces, !((result.next ?? result.current)?.locationId.map(mapPlaces.contains) ?? false) {
+            result.buttons = (result.buttons ?? ["skip", "map"]).filter { $0 != "map" }
+        }
         result.staleText = settings.staleText
         if !hasMine, result.dayComplete != true {
             result.hint = emptyHint

@@ -503,9 +503,16 @@ final class AppState {
 
     var timeZone: TimeZone { currentEvent?.timeZone ?? .current }
 
-    /// The tab bar (TabLayout.swift): the event's own tabs (`display.tabs`, ≤ 5).
+    /// API-034: the event has a map (`EventBundle.hasMap`); true before a bundle is loaded. Without
+    /// one there's no Map tab, no distances and no location permission asked for.
+    var hasMap: Bool {
+        guard currentEvent != nil else { return true }
+        return EventBundle.hasMap(display, locations)
+    }
+
+    /// The tab bar (TabLayout.swift): the event's own tabs (`display.tabs`, ≤ 5), no Map without `hasMap`.
     var tabLayout: TabLayout {
-        let layout = TabLayout.resolve(display, hasFlyer: currentEvent?.flyerUrl != nil)
+        let layout = TabLayout.resolve(display, hasFlyer: currentEvent?.flyerUrl != nil, hasMap: hasMap)
         // Screenshot mode opens the tab of its screen (Home is otherwise always the default).
         return ScreenshotMode.current.map { layout.opening($0.screen.tab) } ?? layout
     }

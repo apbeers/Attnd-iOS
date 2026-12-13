@@ -85,6 +85,14 @@ and `DisplayLogicTests` (the place disclosure, `PlaceWalkMap`).
   `heartedLocations`. Stored per event in UserDefaults (`pref.event.<id>`, JSON `EventPersonalState`, lenient
   decoding, part of the device backup).
 - There is no "Ask About This" button and no Add to Calendar.
+- **Schedule-only events** (API-034, no map): `EventBundle.hasMap` / `AppState.hasMap` is `display.map` when sent,
+  else whether any place has a valid coordinate (`Coordinate.valid`: nil, non-finite and 0,0 aren't). Without a map:
+  no Map tab, listed or default (`TabLayout.resolve(hasMap:)`; a Map-only list keeps Home and Schedule), no location
+  tracking (`usesUserLocation` does nothing, so no distances or arrows), no Location card in onboarding (built-in or
+  the organizer's list) and no map line on the intro card, no Location row in Options → Permissions, and an item's
+  detail drops the "Location: General" section when the item has no place and the event has no places
+  (`ItemPlaceLink`). The Live Activity's Map button and the assistant's replies: [`live-activity.md`](live-activity.md),
+  [`assistant.md`](assistant.md). Tests: `TabLayoutTests` (decoding `display.map`, `hasMap`, the tabs).
 
 ## Differences from the shared rules
 

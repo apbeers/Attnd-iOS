@@ -851,7 +851,9 @@ struct LiveFollowInputs: Sendable {
             ? plan.flatMap { LiveAssist.runningLate($0, bundle, now: date, user: user, skipped: personal.skippedItems) }
             : nil
         // API-027 buttons and stale text; the empty hint until something is in My schedule (batch 7).
+        // API-034: the Map button only for a place the Map tab can show.
+        let mapPlaces = bundle.showsMapTab ? Set(bundle.locations.filter { $0.coordinate != nil }.map(\.id)) : []
         return LiveActivityPlanner.decorate(content, day: day, settings: bundle.liveActivity,
-                                            hasMine: personal.hasHearts || hasPlan, late: late)
+                                            hasMine: personal.hasHearts || hasPlan, late: late, mapPlaces: mapPlaces)
     }
 }

@@ -103,6 +103,7 @@ A random UUID made by the app on first launch (never `identifierForVendor`, the 
 | Key | Where |
 |-----|-------|
 | `tabs`, `default_tab` | `TabLayout.resolve` → `ContentView` / `AppState.apply` |
+| `map` (API-034) | `EventBundle.hasMap` / `AppState.hasMap` (missing: any place with a valid coordinate): no Map tab, location or distances without it ([`features/glance.md`](features/glance.md)) |
 | `locations_style` | `LocationsView` |
 | `schedule_style` | `ScheduleView` via `ScheduleGrouping` |
 | `map_clustering`, `map_fit_all` | `MapView` via `MapClustering`, `MapRegionMath` |

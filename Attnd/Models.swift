@@ -446,6 +446,9 @@ struct DisplayConfig: Hashable, Sendable {
     var secondaryPane: SecondaryPane = .locations
     var accentColor: String? = nil
     var logoUrl: URL? = nil
+    /// API-034 `display.map`: the event has a map (nil = not sent: `EventBundle.hasMap` falls back
+    /// to "any place has a valid coordinate").
+    var map: Bool? = nil
 
     static let `default` = DisplayConfig()
 
@@ -486,6 +489,7 @@ extension DisplayConfig: Decodable {
         case secondaryPane = "secondary_pane"
         case accentColor = "accent_color"
         case logoUrl = "logo_url"
+        case map
     }
 
     init(from decoder: Decoder) throws {
@@ -509,6 +513,7 @@ extension DisplayConfig: Decodable {
         secondaryPane = c.lenient(String.self, .secondaryPane).flatMap(SecondaryPane.init(rawValue:)) ?? d.secondaryPane
         accentColor = c.nonEmptyString(.accentColor)
         logoUrl = c.url(.logoUrl)
+        map = c.lenient(Bool.self, .map)
     }
 }
 
@@ -553,6 +558,30 @@ extension EventBundle: Decodable {
         notifications = c.lossyArray(AppNotification.self, .notifications)
         layout = c.lenient(ScreenLayouts.self, .layout)
         liveActivity = c.lenient(LiveActivitySettings.self, .liveActivity)
+    }
+}
+
+// MARK: - Schedule-only events (API-034)
+
+extension EventBundle {
+    /// The event has a map: `display.map` when sent, else any place with a valid coordinate.
+    /// Without one (a schedule-only event) the app leaves out the Map tab, distances, "Show on
+    /// map", the Location onboarding card and the location permission (docs/features/glance.md).
+    var hasMap: Bool { Self.hasMap(display, locations) }
+
+    static func hasMap(_ display: DisplayConfig, _ locations: [Location]) -> Bool {
+        display.map ?? locations.contains { $0.coordinate != nil }
+    }
+
+    /// The app's tabs for this bundle (TabLayout.swift), the Map tab only when `hasMap`.
+    var tabLayout: TabLayout { TabLayout.resolve(display, hasFlyer: event.flyerUrl != nil, hasMap: hasMap) }
+
+    /// The Map tab is one of the tabs.
+    var showsMapTab: Bool { tabLayout.contains(.map) }
+
+    /// `locationId` can be shown on the map: the Map tab is shown and the place has a valid coordinate.
+    func canShowOnMap(_ locationId: Int?) -> Bool {
+        locations.first(where: { $0.id == locationId })?.coordinate != nil && showsMapTab
     }
 }
 

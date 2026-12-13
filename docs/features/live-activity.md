@@ -79,7 +79,9 @@ the App Store screenshot's activity (below).
 - **Links**: scheme `attnd-live` (`CFBundleURLTypes`), routed by `AttndApp.onOpenURL` (`AppState.handleOpenURL`) →
   `AppState.openLiveActivityLink`; a timed place opens `place/<id>`; `attnd-live://event/<id>/plan` opens Ask Attnd
   (the Schedule tab without the model). Buttons are `LiveActivityIntent`s, on the Lock Screen and the expanded Dynamic
-  Island only (compact / minimal are tap-to-open): Skip and Map (per `buttons`), Dismiss (urgent). Skips are stored in
+  Island only (compact / minimal are tap-to-open): Skip and Map (per `buttons`), Dismiss (urgent). Map only when the
+  place it opens (Next's, else Now's) has a valid coordinate and the Map tab is shown (API-034, as Android:
+  `LiveActivityPlanner.decorate(mapPlaces:)` drops `map` from `buttons`). Skips are stored in
   `EventPersonalState.skippedItems`.
 - **Views** (every presentation shows Now and Next):
   - **Lock Screen** (Apple's limit 84–160 pt tall, 14 pt margins: content ≤ 126 pt): one header row with the event name

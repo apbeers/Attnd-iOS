@@ -2501,6 +2501,13 @@ extension AppState {
         apply(bundle)
     }
 }
+#else
+// Release has no customer journey (JourneyProbe is Debug / Dev only, `journeyPrefix` is always nil there), but the
+// call sites are shared: these keep the Release (App Store) archive compiling.
+extension AppState {
+    fileprivate func writeJourneyState(_ reason: String) {}
+    fileprivate func runJourney() async {}
+}
 #endif
 
 // MARK: - App Clip → full app (AppHandover.swift holds the pure part)

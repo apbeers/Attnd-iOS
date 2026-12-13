@@ -176,7 +176,11 @@ final class APIClientIntegrationTests: XCTestCase {
             guard case .updated(_, let etag?, _) = try await api.bundle(eventId: event.id, etag: nil, deviceId: nil) else {
                 return XCTFail("A request without If-None-Match must return content with an ETag")
             }
-            let (data, http) = try await api.send("events/\(event.id)/bundle/", headers: ["If-None-Match": etag])
+            // The same request the app makes: its ETag includes the X-Attnd-Sections catalogue (API-024), so a
+            // request without the header has a different ETag and rightly gets the content again.
+            let (data, http) = try await api.send("events/\(event.id)/bundle/", headers: [
+                "If-None-Match": etag, "X-Attnd-Sections": String(SectionCatalogue.version),
+            ])
             lastStatus = http.statusCode
             if http.statusCode == 304 {
                 XCTAssertTrue(data.isEmpty, "a 304 has no body")

@@ -282,6 +282,57 @@ final class DisplayLogicTests: XCTestCase {
         XCTAssertEqual(insets, .init())
     }
 
+    /// Why `ReservedRegionAvoiding` measures the space offered, never its padded content (the
+    /// build 214 watchdog kill, Dec 10, 2026): an 80 pt overlay under a 30 pt camera housing gets
+    /// a 30 pt top inset; padded, its content no longer fits, a container that grows to fit
+    /// (centred, so the housing moves down in its coordinates) sees the housing across its middle
+    /// and drops the inset, and the content fits again: the insets flip on every layout pass.
+    func testInsets_DependOnTheMeasuredContainer_SoTheProbeMustMeasureTheProposal() {
+        let proposed = ReservedRegionLayout.insets(
+            container: CGSize(width: 400, height: 80),
+            avoiding: [CGRect(x: 150, y: 0, width: 100, height: 30)]
+        )
+        XCTAssertEqual(proposed.top, 30)
+        // Grown 60 pt to fit, centred: the housing sits 30 pt lower in its coordinates.
+        let grown = ReservedRegionLayout.insets(
+            container: CGSize(width: 400, height: 140),
+            avoiding: [CGRect(x: 150, y: 30, width: 100, height: 30)]
+        )
+        XCTAssertEqual(grown, .init())
+    }
+
+    func testInsets_RoundedUpToWholePoints() {
+        let insets = ReservedRegionLayout.Insets(top: 29.0000001, leading: 410.4, bottom: 0.004, trailing: 12)
+        XCTAssertEqual(insets.rounded(), .init(top: 29, leading: 411, bottom: 0, trailing: 12))
+    }
+
+    func testRegionUpdateGate_AppliesUpToTheLimitThenTripsOnceThenHolds() {
+        var gate = RegionUpdateGate()
+        for i in 0..<RegionUpdateGate.maxChanges {
+            XCTAssertEqual(gate.decide(at: 100 + Double(i) * 0.01), .apply)
+        }
+        XCTAssertEqual(gate.decide(at: 100.5), .trip)
+        XCTAssertEqual(gate.decide(at: 100.6), .hold)
+        XCTAssertEqual(gate.decide(at: 100.99), .hold)
+        // A new window: changes apply again.
+        XCTAssertEqual(gate.decide(at: 101.0), .apply)
+    }
+
+    func testRegionUpdateGate_NormalFoldAndRotationChangesAlwaysApply() {
+        var gate = RegionUpdateGate()
+        // Unfold, fold, rotate: a few changes seconds apart.
+        for t in [10.0, 12.5, 13.6, 20.0, 20.9, 40.0] {
+            XCTAssertEqual(gate.decide(at: t), .apply)
+        }
+    }
+
+    func testRegionUpdateGate_ClockGoingBackStartsANewWindow() {
+        var gate = RegionUpdateGate()
+        for _ in 0..<RegionUpdateGate.maxChanges { _ = gate.decide(at: 50) }
+        XCTAssertEqual(gate.decide(at: 50), .trip)
+        XCTAssertEqual(gate.decide(at: 10), .apply)
+    }
+
 
     // MARK: - Offline media cache (API-007)
 
@@ -501,5 +552,91 @@ final class DisplayLogicTests: XCTestCase {
         XCTAssertTrue(ScreenshotMode.Screen.assistant.seedsMySchedule)
         XCTAssertFalse(ScreenshotMode.Screen.schedule.seedsMySchedule, "the existing screens stay as they were")
         XCTAssertEqual(ScreenshotMode.Screen(rawValue: "live-activity-preview"), .liveActivityPreview)
+        // "See it work" story states.
+        XCTAssertEqual(ScreenshotMode.Screen.walk.tab, .map)
+        XCTAssertTrue(ScreenshotMode.Screen.walk.showsPosition)
+        XCTAssertFalse(ScreenshotMode.Screen.map.showsPosition)
+        XCTAssertEqual(ScreenshotMode.Screen.heart.tab, .schedule)
+        XCTAssertTrue(ScreenshotMode.Screen.wrap.drawsLockScreen)
+        XCTAssertEqual(ScreenshotMode.turns(for: .ask), ["Tacos near the main stage"])
+        let story = ScreenshotMode(arguments: ["AttndScreenshotMode": "YES", "AttndScreen": "urgent",
+                                               "AttndStoryClock": "15:00", "AttndStoryOpens": "10:30"], environment: [:])
+        XCTAssertEqual(story?.storyClock, StoryClock(clockMinutes: 900, opensMinutes: 630))
+        XCTAssertNil(mode?.storyClock, "no clock: the store screenshots")
+    }
+
+    // MARK: Story clock (the same cases as Android's StoryClockTest)
+
+    func testStoryClockParsesMinutes() {
+        XCTAssertEqual(StoryClock.minutes("13:05"), 785)
+        XCTAssertEqual(StoryClock.minutes("9:30"), 570)
+        XCTAssertNil(StoryClock.minutes("24:00"))
+        XCTAssertNil(StoryClock.minutes("13:5"))
+        XCTAssertNil(StoryClock.minutes(nil))
+        XCTAssertNil(StoryClock(clock: "nope", opens: "10:30"))
+        XCTAssertEqual(StoryClock(clock: "13:00", opens: nil)?.opens, 600)
+    }
+
+    func testStoryClockShift() {
+        let chicago = TimeZone(identifier: "America/Chicago")!
+        let start = Date(timeIntervalSince1970: 1_796_180_400)  // Dec 2, 2026 03:00 UTC = Dec 1 21:00 in Chicago
+        let clock = StoryClock(clockMinutes: 780, opensMinutes: 630)  // 13:00, opens 10:30
+        // A day later than the event's day: the shown date moves a day; -5:20 shows "now" as 13:00.
+        XCTAssertEqual(clock.shift(eventStart: start, timeZone: chicago, now: Date(timeIntervalSince1970: 1_796_235_600)),
+                       StoryClock.Shift(delta: 46_200, secondsFromGMT: -19_200))
+        // The same day, seconds past the minute: rounded so "now" never reads a minute early.
+        XCTAssertEqual(clock.shift(eventStart: start, timeZone: chicago, now: Date(timeIntervalSince1970: 1_796_155_651)),
+                       StoryClock.Shift(delta: -33_780, secondsFromGMT: -25_620))
+        // An offset beyond ±18 h: no shift.
+        let kiritimati = TimeZone(identifier: "Pacific/Kiritimati")!
+        let late = StoryClock(clockMinutes: 1320, opensMinutes: 600)
+        XCTAssertNil(late.shift(eventStart: Date(timeIntervalSince1970: 1_796_241_600), timeZone: kiritimati,
+                                now: Date(timeIntervalSince1970: 1_796_266_800)))
+    }
+
+    func testStoryClockRebasesTheBundle() {
+        let start = Date(timeIntervalSince1970: 1_796_180_400)
+        let now = Date(timeIntervalSince1970: 1_796_235_600)
+        let bundle = EventBundle(
+            event: Event(id: 1, name: "Fest", eventCode: "FEST", startTime: start, endTime: start.addingTimeInterval(36_000),
+                         timeZoneIdentifier: "America/Chicago"),
+            schedule: [ScheduleItem(id: 1, name: "Set", startTime: start.addingTimeInterval(7200),
+                                    endTime: start.addingTimeInterval(11_700), locationId: 3)],
+            notifications: [AppNotification(id: 1, title: "Welcome", sendTime: start.addingTimeInterval(300)),
+                            AppNotification(id: 2, title: "Later", sendTime: start.addingTimeInterval(19_200))]
+        )
+        let rebased = StoryClock(clockMinutes: 780, opensMinutes: 630).apply(to: bundle, now: now)
+        let zone = rebased.event.timeZone
+        XCTAssertEqual(zone.secondsFromGMT(), -19_200)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        func clock(_ date: Date?) -> String {
+            let c = calendar.dateComponents([.hour, .minute], from: date!)
+            return String(format: "%02d:%02d", c.hour!, c.minute!)
+        }
+        XCTAssertEqual(clock(rebased.event.startTime), "10:30")
+        XCTAssertEqual(clock(rebased.schedule[0].startTime), "12:30")
+        XCTAssertEqual(clock(rebased.schedule[0].endTime), "13:45")
+        XCTAssertEqual(clock(now), "13:00")
+        XCTAssertEqual(rebased.notifications.map(\.id), [1], "not sent yet at the story time")
+    }
+
+    func testWrapSeedPicksTheDaysLastSets() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        func item(_ id: Int, _ start: Double, _ minutes: Double, place: Int?) -> ScheduleItem {
+            ScheduleItem(id: id, name: "Set \(id)", startTime: now.addingTimeInterval(start * 60),
+                         endTime: now.addingTimeInterval((start + minutes) * 60), locationId: place)
+        }
+        let schedule = [
+            item(1, -15, 30, place: 10),    // still on: not ended
+            item(2, -90, 75, place: 11),    // ends 15 min ago: the last
+            item(3, -120, 75, place: 12),   // overlaps 2: skipped
+            item(4, -180, 75, place: 11),   // same place as 2: skipped
+            item(5, -200, 75, place: 10),
+            item(6, -300, 75, place: 12),
+            item(7, -400, 75, place: 13),   // a fourth: over the limit
+            item(8, -60, 30, place: nil),   // no place: skipped
+        ]
+        XCTAssertEqual(ScreenshotMode.wrapSeed(schedule: schedule, now: now), [6, 5, 2])
     }
 }

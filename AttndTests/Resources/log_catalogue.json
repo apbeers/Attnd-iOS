@@ -421,6 +421,23 @@
     "android"
    ]
   },
+  "assistant.report": {
+   "category": "assistant",
+   "level": "info",
+   "required": [
+    "result"
+   ],
+   "optional": [
+    "reason",
+    "answer_len"
+   ],
+   "fields_doc": "**`result`** (`sent`/`failed`/`refused`), `reason` (`wrong`/`harmful`/`inappropriate`/`other`, none when not chosen), `answer_len`",
+   "when": "the attendee sent \"Report this answer\" for an assistant answer (API-033; never the text)",
+   "sources": [
+    "ios",
+    "android"
+   ]
+  },
   "assistant.request": {
    "category": "assistant",
    "level": "info",
@@ -814,6 +831,24 @@
    ],
    "fields_doc": "**`kind`** (`join`/`open`/`live`/`referrer`/`shortcut`), `target` (template, no code)",
    "when": "the app was opened by a link",
+   "sources": [
+    "ios",
+    "android"
+   ]
+  },
+  "lifecycle.journey_mark": {
+   "category": "lifecycle",
+   "level": "info",
+   "required": [
+    "step",
+    "status"
+   ],
+   "optional": [
+    "http",
+    "error"
+   ],
+   "fields_doc": "**`step`** (`device.joined`/`device.push`/`device.urgent`/`device.live`), **`status`** (`sent`/`failed`), `http` (the answer's status), `error` (the request's failure kind)",
+   "when": "an attended customer journey run (dev server builds only; attnd-web docs/system/journey.md → Attended runs): this phone posted, or failed to post, one of its marks",
    "sources": [
     "ios",
     "android"
@@ -2005,6 +2040,60 @@
     "android"
    ]
   },
+  "push.content.scheduled": {
+   "category": "push",
+   "level": "info",
+   "required": [
+    "delay_ms"
+   ],
+   "optional": [
+    "joined",
+    "pending_s"
+   ],
+   "fields_doc": "**`delay_ms`** (0: sent at once), `joined` (true: a follow-up was already waiting and sends this change too), `pending_s` (how long that follow-up has waited)",
+   "when": "an attendee-visible change was committed and its silent `content_updated` push is due (API-026: the first at once, later ones within 15 s grouped into one follow-up); every one is followed by `push.content.sent` from the same dyno, or the push was lost",
+   "sources": [
+    "server"
+   ]
+  },
+  "push.content.sent": {
+   "category": "push",
+   "level": "info",
+   "required": [
+    "kind",
+    "content_version",
+    "attendees",
+    "previews",
+    "delivered",
+    "failed",
+    "skipped",
+    "ms"
+   ],
+   "optional": [
+    "waited_ms",
+    "reasons",
+    "preview_results",
+    "trigger"
+   ],
+   "fields_doc": "**`kind`** (`draft`: preview phones only / `published`: attendees and preview phones), **`content_version`**, **`attendees`** / **`previews`** (devices with a push token targeted), **`delivered`**, **`failed`**, **`skipped`** (no APNs / FCM credentials), **`ms`** (sending), `waited_ms` (from the change to the send), `reasons` (failures by APNs / FCM reason, e.g. `BadDeviceToken`, `Unregistered`, `TopicDisallowed`), `preview_results` (each preview phone: `<device_ref>:<platform>:<result>`), `trigger` (`timer` / `exit`)",
+   "when": "a silent content push went out (warning when one failed or none was delivered)",
+   "sources": [
+    "server"
+   ]
+  },
+  "push.content.timer_lost": {
+   "category": "push",
+   "level": "warning",
+   "required": [
+    "pending_s"
+   ],
+   "optional": [],
+   "fields_doc": "**`pending_s`**",
+   "when": "a waiting follow-up push never ran (its thread died); replaced by a new one",
+   "sources": [
+    "server"
+   ]
+  },
   "push.opened": {
    "category": "push",
    "level": "info",
@@ -2124,6 +2213,140 @@
     "android"
    ]
   },
+  "server.event.hidden": {
+   "category": "server",
+   "level": "info",
+   "required": [
+    "event_id",
+    "hidden"
+   ],
+   "optional": [
+    "archived"
+   ],
+   "fields_doc": "**`event_id`**, **`hidden`** (true = hidden, false = shown again), `archived` (hiding ended a published event)",
+   "when": "an organizer or staff hid an event from their event lists or showed it again (console event_status hide / unhide, Ask Attnd and MCP hide_event / unhide_event)",
+   "sources": [
+    "server"
+   ]
+  },
+  "server.event.delete_refused": {
+   "category": "server",
+   "level": "info",
+   "required": [
+    "event_id"
+   ],
+   "optional": [
+    "where"
+   ],
+   "fields_doc": "**`event_id`**, `where` (`console`)",
+   "when": "deleting an event was refused because its paid or open invoices or its payments are kept (platform_admin.models.protect_billing); the organizer is offered Hide",
+   "sources": [
+    "server"
+   ]
+  },
+  "server.event.created_by_staff": {
+   "category": "server",
+   "level": "info",
+   "required": [
+    "event_id",
+    "for_someone_else"
+   ],
+   "optional": [],
+   "fields_doc": "**`event_id`**, **`for_someone_else`** (true = an owner email was given, false = the staff member owns it)",
+   "when": "staff created a regular draft event from the Platform or over Ask Attnd / MCP (create_event, create_event_for_owner)",
+   "sources": [
+    "server"
+   ]
+  },
+  "server.billing.price_set": {
+   "category": "server",
+   "level": "info",
+   "required": [
+    "event_id",
+    "plan",
+    "voided"
+   ],
+   "optional": [
+    "price_usd",
+    "via"
+   ],
+   "fields_doc": "**`event_id`**, **`plan`** (`standard` / `studio`), **`voided`** (open invoices at the old amount made void), `price_usd` (the event's own price; empty = back to the platform price), `via` (`platform`: the Platform page, Ask Attnd, MCP; `journey`: the customer journey on dev)",
+   "when": "an event's own plan price was set or cleared (set_event_price on the Platform event page, Ask Attnd, MCP; the customer journey's stripe.pay step on dev)",
+   "sources": [
+    "server"
+   ]
+  },
+  "server.billing.refunded": {
+   "category": "server",
+   "level": "info",
+   "required": [
+    "event_id",
+    "invoice",
+    "amount_usd",
+    "status",
+    "via"
+   ],
+   "optional": [
+    "back_to_free"
+   ],
+   "fields_doc": "**`event_id`**, **`invoice`** (its number), **`amount_usd`** (this refund), **`status`** (`partial` / `full`: the invoice's refund status after it), **`via`** (`stripe`: a card payment refunded through Stripe from the Platform, Ask Attnd or MCP; `manual`: a payment recorded by hand, only recorded; `stripe_dashboard`: made in Stripe, recorded from the `charge.refunded` webhook), `back_to_free` (the event went back to the Free plan)",
+   "when": "an invoice was refunded (refund_invoice on the Platform event page, Ask Attnd, MCP) or a refund made in Stripe was recorded",
+   "sources": [
+    "server"
+   ]
+  },
+  "server.books.statement_imported": {
+   "category": "server",
+   "level": "info",
+   "required": [
+    "lines",
+    "new",
+    "duplicates",
+    "payouts",
+    "suggested",
+    "drafts"
+   ],
+   "optional": [],
+   "fields_doc": "**`lines`** (lines read), **`new`** (not imported before), **`duplicates`** (already imported, skipped), **`payouts`** (Stripe payouts recognised), **`suggested`** (possible matches waiting), **`drafts`** (draft expenses and owner entries made). Never the descriptions or amounts",
+   "when": "a bank statement CSV was imported into the books (upload_bank_statement)",
+   "sources": [
+    "server"
+   ]
+  },
+  "server.books.stripe_permission": {
+   "category": "server",
+   "level": "warning",
+   "required": [
+    "type",
+    "mode",
+    "via"
+   ],
+   "optional": [],
+   "fields_doc": "**`type`** (the Stripe error class), **`mode`** (`test` / `live`), **`via`**",
+   "when": "the Stripe key could not read balance transactions (a restricted key without Balance: Read); the books say which permissions to add",
+   "sources": [
+    "server"
+   ]
+  },
+  "server.books.stripe_sync": {
+   "category": "server",
+   "level": "info",
+   "required": [
+    "status",
+    "fetched",
+    "created",
+    "updated",
+    "via",
+    "mode",
+    "ms"
+   ],
+   "optional": [],
+   "fields_doc": "**`status`** (`ok` / `failed` / `permission`), **`fetched`** (balance transactions read), **`created`** (new rows), **`updated`** (rows Stripe changed since), **`via`** (`scheduler` / `button`: Sync now, Ask Attnd, MCP / `command`: `manage.py sync_stripe_books`), **`mode`** (`test` / `live`: the key's mode, never the key), **`ms`**",
+   "when": "a Stripe sync of the books ran (Platform → Books; platform_admin/books_stripe.py)",
+   "sources": [
+    "server"
+   ]
+  },
   "server.exception": {
    "category": "server",
    "level": "error",
@@ -2171,6 +2394,168 @@
    ],
    "fields_doc": "**`tool`**, **`path`** (`chat` = an approval prompt in the chat / `link` = the confirmation link), `outcome` (`accept`/`decline`/`cancel`/`timeout`/`error`/`no_capability`/`no_back_channel`/`guarded`/`stale`), `protocol`",
    "when": "an MCP always-ask tool call was answered: approved or declined in the chat (elicitation), or given the confirmation link, and why",
+   "sources": [
+    "server"
+   ]
+  },
+  "server.preview.poll": {
+   "category": "server",
+   "level": "info",
+   "required": [
+    "outcome",
+    "since",
+    "version",
+    "path"
+   ],
+   "optional": [
+    "wait_ms",
+    "device_ref",
+    "timeouts",
+    "retry_after"
+   ],
+   "fields_doc": "**`outcome`** (`changed`: newer at once / `changed_waiting`: changed while it waited / `timeout`: nothing in ~25 s / `busy`: a cap was reached, `retry_after` 15 / `not_preview`: not a live preview phone, `retry_after` 300), **`since`**, **`version`**, **`path`** (`asgi`: waited on the event loop / `thread`: waited in a Django thread / `none`), `wait_ms`, `device_ref` (first 8 hex of SHA-256 of the device id), `timeouts` (timeouts summarised since this phone's last record)",
+   "when": "a preview phone's `GET events/<id>/changes/` was answered (API-026); every answer except timeouts, which are logged at most every 5 minutes per phone with their count",
+   "sources": [
+    "server"
+   ]
+  },
+  "server.sandbox.created": {
+   "category": "server",
+   "level": "info",
+   "required": [
+    "sandbox_ref",
+    "live"
+   ],
+   "optional": [
+    "event_code"
+   ],
+   "fields_doc": "**`sandbox_ref`** (first 8 hex of the sandbox id), **`live`** (sandboxes live now, this one included), `event_code` (the copy's code)",
+   "when": "See it work's remote-control demo made a visitor's copy of DEMO (home/sandbox.py; no visitor identifier is logged)",
+   "sources": [
+    "server"
+   ]
+  },
+  "server.sandbox.expired": {
+   "category": "server",
+   "level": "info",
+   "required": [
+    "sandboxes"
+   ],
+   "optional": [
+    "actions"
+   ],
+   "fields_doc": "**`sandboxes`** (how many were deleted), `actions` (buttons pressed in them, together)",
+   "when": "remote-control copies of DEMO past their hour were deleted (run_scheduled_tasks, or before a new one is made)",
+   "sources": [
+    "server"
+   ]
+  },
+  "server.sandbox.refused": {
+   "category": "server",
+   "level": "info",
+   "required": [
+    "reason"
+   ],
+   "optional": [
+    "live"
+   ],
+   "fields_doc": "**`reason`** (`rate_limited`: too many from one address / `full`: the cap of live sandboxes / `no_demo`: no DEMO event / `error`: making the copy failed), `live`",
+   "when": "See it work couldn't make a remote-control demo; the page shows DEMO's own join QR instead (level warning for `full` and `no_demo`, error for `error`)",
+   "sources": [
+    "server"
+   ]
+  },
+  "server.journey.started": {
+   "category": "server",
+   "level": "info",
+   "required": [
+    "run"
+   ],
+   "optional": [
+    "web_sha"
+   ],
+   "fields_doc": "**`run`** (the run's token), `web_sha` (the commit dev runs)",
+   "when": "a customer journey run started on dev (journey.yml's setup job; docs/system/journey.md)",
+   "sources": [
+    "server"
+   ]
+  },
+  "server.journey.finished": {
+   "category": "server",
+   "level": "info",
+   "required": [
+    "run",
+    "status"
+   ],
+   "optional": [],
+   "fields_doc": "**`run`**, **`status`** (`passed` / `failed` / `blocked` / `cancelled`)",
+   "when": "a customer journey run ended (journey.yml's teardown job)",
+   "sources": [
+    "server"
+   ]
+  },
+  "server.journey.cleanup": {
+   "category": "server",
+   "level": "info",
+   "required": [
+    "run"
+   ],
+   "optional": [
+    "ms",
+    "stripe_customers",
+    "stripe_errors",
+    "devices_deleted",
+    "devices_left",
+    "events",
+    "prospects",
+    "jobs",
+    "accounts"
+   ],
+   "fields_doc": "**`run`**, `ms`, and how many of each the run made were deleted: `stripe_customers` (`stripe_errors` not deleted), `devices_deleted` (its CI devices), `devices_left` (real phones that left its events), `events`, `prospects`, `jobs` (AI imports), `accounts`",
+   "when": "a customer journey run's teardown deleted what the run made (only its own rows)",
+   "sources": [
+    "server"
+   ]
+  },
+  "server.journey.stripe_cleanup_failed": {
+   "category": "server",
+   "level": "warning",
+   "required": [
+    "type"
+   ],
+   "optional": [],
+   "fields_doc": "**`type`** (the exception's type)",
+   "when": "a customer journey cleanup couldn't delete a Stripe test-mode customer (it stays in Stripe's sandbox)",
+   "sources": [
+    "server"
+   ]
+  },
+  "server.pitch_page.created": {
+   "category": "server",
+   "level": "info",
+   "required": [
+    "prospect_id",
+    "page_id"
+   ],
+   "optional": [],
+   "fields_doc": "**`prospect_id`**, **`page_id`** (the pitch page row; the token is never logged)",
+   "when": "staff made a prospect's pitch page link, attnd.app/for/<token>/ (prospects/pitch_page.py: the console, Ask Attnd or MCP pitch_page_link)",
+   "sources": [
+    "server"
+   ]
+  },
+  "server.pitch_page.revoked": {
+   "category": "server",
+   "level": "info",
+   "required": [
+    "prospect_id",
+    "pages"
+   ],
+   "optional": [
+    "views"
+   ],
+   "fields_doc": "**`prospect_id`**, **`pages`** (links revoked), `views` (their views together)",
+   "when": "staff revoked a prospect's pitch page link (revoke_pitch_page_link); the page answers a friendly 404 from then on",
    "sources": [
     "server"
    ]
@@ -2351,6 +2736,145 @@
    ],
    "fields_doc": "",
    "when": "a background task / scheduler step / AI job / Studio run finished (`outcome` ok/failed/skipped; failed = error)",
+   "sources": [
+    "server"
+   ]
+  },
+  "task.ingest.no_content": {
+   "category": "task",
+   "level": "warning",
+   "required": [
+    "kind",
+    "trigger"
+   ],
+   "optional": [
+    "job_id",
+    "pages",
+    "statuses"
+   ],
+   "fields_doc": "",
+   "when": "an AI import, refresh or Fill in details got no text from its sources (a site that blocks readers, needs a sign-in or is down): an expected outcome, not an error. The job ends with a message saying what to do (another page, pasted text, a flyer); its task run is `skipped`; a watched refresh backs off those pages",
+   "sources": [
+    "server"
+   ]
+  },
+  "task.ingest.pages": {
+   "category": "task",
+   "level": "info",
+   "required": [
+    "used"
+   ],
+   "optional": [
+    "job_id",
+    "refused",
+    "errors",
+    "robots",
+    "followed",
+    "alternate"
+   ],
+   "fields_doc": "refused: {HTTP status: count}; followed: the event's own site found from a listing page; alternate: a public page about the same edition, used because the event's own site refuses AttndBot",
+   "when": "an AI import or refresh read its websites: how many pages were used, refused (by HTTP status), failed or skipped for robots.txt (the job keeps every page's status, time and bytes; jobs(job_id) shows them)",
+   "sources": [
+    "server"
+   ]
+  },
+  "task.ingest.schedule_retry": {
+   "category": "task",
+   "level": "info",
+   "required": [
+    "before",
+    "after"
+   ],
+   "optional": [
+    "job_id",
+    "previous",
+    "sources",
+    "kept"
+   ],
+   "fields_doc": "before / after: schedule items of the first extraction and of the schedule-only second look; previous: items in the last import of the same prospect; sources: schedule pages and files read again; kept: which result was kept (first / retry)",
+   "when": "an AI import read schedule sources but its extraction returned no items or far fewer than the prospect's last import: the schedule sources alone were read again (Claude Haiku) and the better result kept",
+   "sources": [
+    "server"
+   ]
+  },
+  "task.ingest.image_dropped": {
+   "category": "task",
+   "level": "warning",
+   "required": [
+    "images"
+   ],
+   "optional": [
+    "job_id",
+    "reason"
+   ],
+   "fields_doc": "images: how many images were left out of the retried call; reason: the API's error, shortened",
+   "when": "Claude refused an image the AI import sent (its dimensions or size, after Attnd downscaled it): the call was retried once without it",
+   "sources": [
+    "server"
+   ]
+  },
+  "task.ingest.unread": {
+   "category": "task",
+   "level": "warning",
+   "required": [
+    "hosts"
+   ],
+   "optional": [
+    "job_id",
+    "reasons",
+    "alternate",
+    "rejected"
+   ],
+   "fields_doc": "hosts: the sites that gave nothing (their host names); reasons: why, one per host (refused with HTTP 403, closed the connection, not there...); alternate: the other page used instead, when one named the edition; rejected: alternate pages turned down because they did not name the event and its edition",
+   "when": "a prospect's AI import couldn't read the event's own website: the event was built from another page that names this edition, or from the prospect's details only, and the job says so up front",
+   "sources": [
+    "server"
+   ]
+  },
+  "task.ingest.places_refused": {
+   "category": "task",
+   "level": "warning",
+   "required": [
+    "refused"
+   ],
+   "optional": [
+    "job_id",
+    "unpinned",
+    "alternate_search"
+   ],
+   "fields_doc": "refused: Google place searches and geocodes answered \"nothing\" because a Google quota ran out (attnd/google.py); unpinned: the import's places left without a pin; alternate_search: true when the search for another public page about the edition was the one refused",
+   "when": "an AI import's Google lookups were refused for a quota (a per-day or per-minute limit): the pins or the other-page search it needed were not made, and the job says so instead of reporting the places as not found",
+   "sources": [
+    "server"
+   ]
+  },
+  "task.ingest.items_dropped": {
+   "category": "task",
+   "level": "info",
+   "required": [
+    "dropped"
+   ],
+   "optional": [
+    "event_id",
+    "names"
+   ],
+   "fields_doc": "dropped: schedule items the extraction gave that had no day or time to save; names: the first few item names",
+   "when": "an AI import created an event and left out schedule items that had neither a day nor a time (the job says which)",
+   "sources": [
+    "server"
+   ]
+  },
+  "task.scheduler.db_wait": {
+   "category": "task",
+   "level": "warning",
+   "required": [
+    "attempts",
+    "ms",
+    "ok"
+   ],
+   "optional": [],
+   "fields_doc": "",
+   "when": "the scheduler needed more than one try to reach the database before its steps (`ok` true: info) or gave up (`ok` false: this run is skipped, the next one 10 minutes later does the work)",
    "sources": [
     "server"
    ]
@@ -2585,6 +3109,20 @@
     "android"
    ]
   },
+  "ui.layout_loop": {
+   "category": "ui",
+   "level": "warning",
+   "required": [
+    "view",
+    "changes"
+   ],
+   "optional": [],
+   "fields_doc": "**`view`** (`reserved_region`), **`changes`** (changes allowed per second before the next was held)",
+   "when": "a view that measures its own layout kept changing it (a layout feedback loop); the change is held for a second",
+   "sources": [
+    "ios"
+   ]
+  },
   "ui.screen": {
    "category": "ui",
    "level": "debug",
@@ -2599,6 +3137,119 @@
    "sources": [
     "ios",
     "android"
+   ]
+  },
+  "task.scheduler.history_purge": {
+   "category": "task",
+   "level": "info",
+   "required": [
+    "runs",
+    "steps",
+    "attachments",
+    "sessions",
+    "calls",
+    "days"
+   ],
+   "optional": [
+    "more"
+   ],
+   "fields_doc": "",
+   "when": "the scheduler deleted Ask Attnd chat history (runs with their steps, proposals and attachments; a conversation goes whole once its last activity is older than `days`) and MCP history (sessions with their calls) past CHAT_HISTORY_DAYS; one line per scheduler run that deleted something; `more` true: a table hit the batch cap and the next run continues",
+   "sources": [
+    "server"
+   ]
+  },
+  "task.job.record_failed": {
+   "category": "task",
+   "level": "warning",
+   "required": [
+    "where",
+    "name"
+   ],
+   "optional": [
+    "type"
+   ],
+   "fields_doc": "",
+   "when": "the job-run row of a background job (Platform → Jobs, background/runs.py) could not be written at its start or end (`where` start / finish); the job itself runs on",
+   "sources": [
+    "server"
+   ]
+  },
+  "task.job.lost": {
+   "category": "task",
+   "level": "warning",
+   "required": [
+    "name",
+    "key",
+    "why"
+   ],
+   "optional": [],
+   "fields_doc": "",
+   "when": "the scheduler's jobs step closed a job run that still said running but whose worker is gone (a newer run of the same job started, its own row has ended, or nothing heard for 6 h)",
+   "sources": [
+    "server"
+   ]
+  },
+  "task.job.stuck": {
+   "category": "task",
+   "level": "error",
+   "required": [
+    "name",
+    "key",
+    "minutes",
+    "threshold"
+   ],
+   "optional": [],
+   "fields_doc": "",
+   "when": "a background job has been running longer than its kind's limit (`threshold` minutes; scheduler steps 15, AI imports 20, Studio and Ask Attnd runs their own cap + 5, others 30-45): once per run, an error group per kind, so the alert email goes out",
+   "sources": [
+    "server"
+   ]
+  },
+  "task.job.failing": {
+   "category": "task",
+   "level": "error",
+   "required": [
+    "name",
+    "failures",
+    "hours"
+   ],
+   "optional": [],
+   "fields_doc": "",
+   "when": "one kind of background job failed `failures` times in a row within `hours` (Platform → Jobs): once per streak, an error group per kind, so the alert email goes out",
+   "sources": [
+    "server"
+   ]
+  },
+  "task.job.action": {
+   "category": "task",
+   "level": "info",
+   "required": [
+    "action",
+    "name",
+    "key",
+    "ok"
+   ],
+   "optional": [],
+   "fields_doc": "",
+   "when": "a staff member stopped or retried a background job from Platform → Jobs (`action` stop / retry; Ask Attnd `stop_job` / `retry_job`, always ask)",
+   "sources": [
+    "server"
+   ]
+  },
+  "task.job.cost_forecast": {
+   "category": "task",
+   "level": "warning",
+   "required": [
+    "spent_usd",
+    "projected_usd",
+    "alert_usd"
+   ],
+   "optional": [],
+   "fields_doc": "",
+   "when": "this month's AI spend, projected in a straight line to the month's end, passes the platform alert before the spend itself does (once a month; Platform → Jobs shows the forecast)",
+   "sources": [
+    "server"
    ]
   }
  }

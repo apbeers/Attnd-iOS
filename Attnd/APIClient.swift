@@ -9,7 +9,8 @@
 //      Config/Secrets.xcconfig, never committed)
 //
 // On 401, the stored JWT is cleared and the request is retried once after
-// re-attesting, so token rotation is transparent to callers.
+// re-attesting, so token rotation is transparent to callers (not while attestation
+// backs off after a failure: `AttestBackoff`).
 //
 // The client is stateless (and therefore Sendable): callers own any ETag they
 // want to send back.
@@ -32,6 +33,9 @@ enum APIError: LocalizedError, Sendable {
     case networkError(String)
     /// 410 / 426: this build's API version is retired. The app shows the update screen.
     case updateRequired
+    /// API-025: `409 event_full_free` from `join/`: the unpaid event's free limit is reached. The message is the
+    /// server's (written for attendees), else `JoinErrors.fullFallback`.
+    case eventFull(String)
 
     var errorDescription: String? {
         switch self {
@@ -43,6 +47,7 @@ enum APIError: LocalizedError, Sendable {
         case .decodingError(let m): return "Unexpected response from the server: \(m)"
         case .networkError(let m):  return "Network error: \(m)"
         case .updateRequired:       return "This version of Attnd is no longer supported. Please update."
+        case .eventFull(let m):     return m
         }
     }
 
@@ -57,6 +62,7 @@ enum APIError: LocalizedError, Sendable {
         case .decodingError:         return "decoding"
         case .networkError:          return "network"
         case .updateRequired:        return "update_required"
+        case .eventFull:             return "event_full_free"
         }
     }
 }
@@ -87,7 +93,6 @@ extension Notification.Name {
 enum ServerSwitch {
     static let productionHost = "attnd.app"
     static let devHost = "dev.attnd.app"
-    static let choiceKey = "pref.serverChoice"
 
     enum Choice: String, CaseIterable, Sendable {
         case production, dev
@@ -107,7 +112,7 @@ enum ServerSwitch {
     }()
 
     static var storedChoice: Choice? {
-        UserDefaults.standard.string(forKey: choiceKey).flatMap(Choice.init(rawValue:))
+        Preferences.serverChoice.flatMap(Choice.init(rawValue:))
     }
 
     /// Pure (unit-tested): the build's host unless the install is switchable and a choice was made.
@@ -213,9 +218,16 @@ final class APIClient: Sendable {
 
     /// GET events/nearby/?lat=&lng=
     func nearbyEvents(latitude: Double, longitude: Double) async throws -> [NearbyEventResult] {
-        let path = "events/nearby/?lat=\(latitude)&lng=\(longitude)"
+        // Rounded to 0.01° (about 1 km): enough to find events within miles, and no precise location
+        // leaves the phone (the privacy manifest declares coarse location).
+        let path = "events/nearby/?lat=\(Self.coarse(latitude))&lng=\(Self.coarse(longitude))"
         let response: NearbyEventsResponse = try decode(try await send(path).0)
         return response.results
+    }
+
+    /// A coordinate rounded to two decimals (about 1 km) for `events/nearby/`.
+    static func coarse(_ degrees: Double) -> String {
+        String(format: "%.2f", (degrees * 100).rounded() / 100)
     }
 
     /// GET events/lookup/?q=<code or exact name> — includes unlisted events (QR codes, deep links).
@@ -292,6 +304,13 @@ final class APIClient: Sendable {
         return token
     }
 
+    // MARK: - Ask Attnd answer reports (API-033)
+
+    /// POST events/<id>/assistant/reports/ — "Report this answer" (the answer's text, the question, reason, note).
+    func reportAnswer(eventId: Int, request: AnswerReportRequest) async throws {
+        _ = try await post("events/\(eventId)/assistant/reports/", body: request)
+    }
+
     // MARK: - Usage (API-005)
 
     /// POST events/<id>/usage/ — anonymous, aggregated counts. Never includes a device ID.
@@ -351,7 +370,8 @@ final class APIClient: Sendable {
         case 200...299:
             return .accepted
         case 401 where !isRetry:
-            if attest { await AttestationManager.shared.invalidateToken() }
+            // No retry while attestation backs off: it would go out with the same (missing) token.
+            if attest, !(await AttestationManager.shared.invalidateToken()) { return .failed("http_401") }
             return await postDiagnostics(path, gzippedJSON: body, diagSession: diagSession, isRetry: true)
         case 429, 503:
             return .retryAfter(Self.retryAfter(http.value(forHTTPHeaderField: "Retry-After")) ?? 60)
@@ -423,6 +443,26 @@ final class APIClient: Sendable {
         }
     }
 
+    /// An attended customer journey run (JourneyProbe.swift `AttendedJourney`, dev server builds only): one
+    /// `device.…` mark to `/journey/api/attend/<token>/marks/` (the attend token is the credential, no API key).
+    /// Returns the HTTP status, 0 when the request failed (logged).
+    func postJourneyMark(attendToken: String, step: String, detail: [String: String]) async -> Int {
+        guard let url = URL(string: "https://\(host)/journey/api/attend/\(attendToken)/marks/"),
+              let body = try? JSONSerialization.data(withJSONObject: ["step": step, "status": "done", "detail": detail])
+        else { return 0 }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+        do {
+            let (_, response) = try await session.data(for: req)
+            return (response as? HTTPURLResponse)?.statusCode ?? 0
+        } catch {
+            AppLog.caught(error, .net, "journey_mark", level: .notice)
+            return 0
+        }
+    }
+
     /// Sends a request and maps HTTP status codes to `APIError`. 2xx and 304 are returned.
     /// Internal (not private) so the integration tests can check raw responses through the same path.
     func send(
@@ -463,7 +503,9 @@ final class APIClient: Sendable {
             AppLog.info(.netRequestRetry, "\(method) \(template): 401, re-attesting", [
                 "path": .string(template), "req_id": .string(requestId), "reason": "401",
             ])
-            if attest { await AttestationManager.shared.invalidateToken() }
+            // While attestation backs off after a failure no fresh token can come: don't send the
+            // request again with the same (missing) token (AttestBackoff).
+            if attest, !(await AttestationManager.shared.invalidateToken()) { throw APIError.unauthorized }
             return try await send(path, method: method, body: body, headers: headers, isRetry: true)
 
         case 400:
@@ -473,6 +515,14 @@ final class APIClient: Sendable {
         case 404:
             throw APIError.notFound
 
+        case 409:
+            // API-025: the free limit of an unpaid event (`join/`).
+            let answer = try? JSONDecoder().decode(ErrorAnswer.self, from: data)
+            if let message = JoinErrors.message(code: 409, error: answer?.error, serverMessage: answer?.message) {
+                throw APIError.eventFull(message)
+            }
+            throw APIError.serverError(409)
+
         case 410, 426:
             NotificationCenter.default.post(name: .attndUpdateRequired, object: nil)
             throw APIError.updateRequired
@@ -480,6 +530,12 @@ final class APIClient: Sendable {
         default:
             throw APIError.serverError(http.statusCode)
         }
+    }
+
+    /// `{"error": …, "message": …}` of an error answer (other keys, such as API-025's `limit`, ignored).
+    private struct ErrorAnswer: Decodable {
+        let error: String?
+        let message: String?
     }
 
     /// Runs one request with `X-Request-Id` (and `X-Diag-Session` while logs are uploaded), and
@@ -505,6 +561,7 @@ final class APIClient: Sendable {
         let data: Data
         let response: URLResponse
         do {
+            if JourneyProbe.isOffline { throw URLError(.notConnectedToInternet) }  // the journey's offline launch
             (data, response) = try await session.data(for: req)
         } catch {
             let ms = (ContinuousClock.now - started).wholeMilliseconds

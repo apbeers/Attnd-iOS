@@ -208,6 +208,9 @@ struct ScheduleView: View {
                         }
                     }
                     .scheduleItemPeek(item, now: now) { open(item) }
+                    // graph: reads schedule[].name, schedule[].start_time, schedule[].end_time, schedule[].location_name, schedule[].tags
+                    // graph: navigates item
+                    .storyElement("schedule.row", when: item.id == sections.first?.items.first?.id)
                     // Drag between panes (iPhone Duo unfolded): onto the map, My schedule or the plan.
                     .draggable(DragPayload.item(item.id).string)
                     .id(item.id)
@@ -218,7 +221,7 @@ struct ScheduleView: View {
                 }
             }
         }
-        if !sections.isEmpty, let note = EventTimeFormat.zoneNote(for: appState.timeZone, at: now) {
+        if !sections.isEmpty, ScreenshotMode.current?.storyClock == nil, let note = EventTimeFormat.zoneNote(for: appState.timeZone, at: now) {
             Section {
             } footer: {
                 Text(note)
@@ -483,36 +486,27 @@ struct ScheduleItemDetailView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
-    @ViewBuilder
+    /// One section, drawn by the one renderer (`ScreenComponentView`'s item-detail branches).
     private func section(_ section: LayoutSection, now: Date) -> some View {
-        switch section.type {
-        case "header": header(section, now: now)
-        case "about":
-            let about = AboutText.merged(description: item.description, about: item.context?.about)
-            if !about.isEmpty {
-                Section(section.title ?? "About") {
-                    Text(about)
-                }
-            }
-        // API-018: performers, price / age / accessibility, links.
-        case "performers":
-            if let context = item.context { PerformersSection(performers: context.performers, title: section.title) }
-        case "good_to_know":
-            if let context = item.context { ItemFactsSection(context: context, title: section.title) }
-        case "links":
-            if let context = item.context { ContextLinksSection(links: context.links, title: section.title) }
-        case "countdown":
-            Section(section.title ?? "Starts In") {
-                Countdown(item: item)
-            }
-        case "place_link": placeLink(section)
-        // "ask_about": removed Nov 21, 2026 (no Ask About This); older layouts draw nothing.
-        default:
-            EmptyView()
-        }
+        ScreenComponentView(
+            component: ComponentCatalogue.component(section, subject: EntityRef(kind: .schedule, id: item.id), screen: .itemDetail),
+            now: now,
+            open: { appState.open($0) },
+            subject: .item(item)
+        )
     }
+}
 
-    private func header(_ section: LayoutSection, now: Date) -> some View {
+/// The item detail's header (the renderer's `header` on the item detail): name, time with the
+/// zone note, status with progress, tags.
+struct ItemDetailHeader: View {
+    let item: ScheduleItem
+    let section: Component
+    let now: Date
+
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
         Section {
             VStack(alignment: .leading, spacing: 8) {
                 Text(item.name).font(.title2.bold())
@@ -547,13 +541,30 @@ struct ScheduleItemDetailView: View {
             }
             .padding(.vertical, 4)
         } footer: {
-            if section.shows("time"), let note = EventTimeFormat.zoneNote(for: appState.timeZone, at: now) {
+            if section.shows("time"), ScreenshotMode.current?.storyClock == nil, let note = EventTimeFormat.zoneNote(for: appState.timeZone, at: now) {
                 Text(note)
             }
         }
     }
+}
 
-    private func placeLink(_ section: LayoutSection) -> some View {
+/// The item's place (the renderer's `place_link`): a link to it with the distance, or "General";
+/// nothing for an item without a place in an event without places (API-034, schedule-only).
+struct ItemPlaceLink: View {
+    let item: ScheduleItem
+    let section: Component
+
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        if appState.location(id: item.locationId) == nil, item.locationName == nil, appState.locations.isEmpty {
+            EmptyView()
+        } else {
+            placeSection
+        }
+    }
+
+    private var placeSection: some View {
         Section(section.title ?? "Location") {
             if let location = appState.location(id: item.locationId) {
                 NavigationLink(value: location) {
@@ -600,6 +611,8 @@ private struct MyScheduleSection: View {
                     ForEach(rows) { row in
                         rowView(row, bundle)
                             .opacity(row.ended ? 0.5 : 1)
+                            // graph: reads schedule[].name, schedule[].start_time, schedule[].end_time, schedule[].location_name, locations[].name
+                            .storyElement("schedule.mine", when: row.id == rows.first?.id)
                     }
                 } header: {
                     HStack {

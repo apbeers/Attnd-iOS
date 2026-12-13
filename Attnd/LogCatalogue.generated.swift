@@ -10,6 +10,7 @@ enum LogEvent: String, CaseIterable, Sendable {
     case assistantModelDownload = "assistant.model.download"
     case assistantModelStatus = "assistant.model.status"
     case assistantPromptTrimmed = "assistant.prompt_trimmed"
+    case assistantReport = "assistant.report"
     case assistantRequest = "assistant.request"
     case assistantTurn = "assistant.turn"
     case authAttestFailed = "auth.attest.failed"
@@ -28,6 +29,7 @@ enum LogEvent: String, CaseIterable, Sendable {
     case lifecycleBackground = "lifecycle.background"
     case lifecycleCrash = "lifecycle.crash"
     case lifecycleDeepLink = "lifecycle.deep_link"
+    case lifecycleJourneyMark = "lifecycle.journey_mark"
     case lifecycleEventJoined = "lifecycle.event.joined"
     case lifecycleEventLeft = "lifecycle.event.left"
     case lifecycleExitReason = "lifecycle.exit_reason"
@@ -127,6 +129,7 @@ enum LogEvent: String, CaseIterable, Sendable {
     case uiBanner = "ui.banner"
     case uiErrorShown = "ui.error.shown"
     case uiHang = "ui.hang"
+    case uiLayoutLoop = "ui.layout_loop"
     case uiScreen = "ui.screen"
 
     /// The category the event is logged in (error.caught may be logged in the caller's category).
@@ -140,6 +143,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .assistantModelDownload: return .assistant
         case .assistantModelStatus: return .assistant
         case .assistantPromptTrimmed: return .assistant
+        case .assistantReport: return .assistant
         case .assistantRequest: return .assistant
         case .assistantTurn: return .assistant
         case .authAttestFailed: return .auth
@@ -158,6 +162,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .lifecycleBackground: return .lifecycle
         case .lifecycleCrash: return .lifecycle
         case .lifecycleDeepLink: return .lifecycle
+        case .lifecycleJourneyMark: return .lifecycle
         case .lifecycleEventJoined: return .lifecycle
         case .lifecycleEventLeft: return .lifecycle
         case .lifecycleExitReason: return .lifecycle
@@ -257,6 +262,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .uiBanner: return .ui
         case .uiErrorShown: return .ui
         case .uiHang: return .ui
+        case .uiLayoutLoop: return .ui
         case .uiScreen: return .ui
         }
     }
@@ -271,6 +277,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .assistantModelDownload: return .info
         case .assistantModelStatus: return .info
         case .assistantPromptTrimmed: return .debug
+        case .assistantReport: return .info
         case .assistantRequest: return .info
         case .assistantTurn: return .info
         case .authAttestFailed: return .warning
@@ -289,6 +296,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .lifecycleBackground: return .info
         case .lifecycleCrash: return .fault
         case .lifecycleDeepLink: return .info
+        case .lifecycleJourneyMark: return .info
         case .lifecycleEventJoined: return .notice
         case .lifecycleEventLeft: return .notice
         case .lifecycleExitReason: return .notice
@@ -388,6 +396,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .uiBanner: return .debug
         case .uiErrorShown: return .warning
         case .uiHang: return .warning
+        case .uiLayoutLoop: return .warning
         case .uiScreen: return .debug
         }
     }
@@ -403,6 +412,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .assistantModelDownload: return ["state"]
         case .assistantModelStatus: return ["status"]
         case .assistantPromptTrimmed: return ["dropped"]
+        case .assistantReport: return ["result"]
         case .assistantRequest: return ["kind", "name", "ms", "ok"]
         case .assistantTurn: return ["path", "intent", "ms", "blocks"]
         case .authAttestFailed: return ["kind", "error"]
@@ -421,6 +431,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .lifecycleBackground: return []
         case .lifecycleCrash: return ["kind"]
         case .lifecycleDeepLink: return ["kind"]
+        case .lifecycleJourneyMark: return ["step", "status"]
         case .lifecycleEventJoined: return ["event_id"]
         case .lifecycleEventLeft: return ["event_id"]
         case .lifecycleExitReason: return ["reason"]
@@ -520,6 +531,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .uiBanner: return ["kind", "shown"]
         case .uiErrorShown: return ["kind"]
         case .uiHang: return ["ms"]
+        case .uiLayoutLoop: return ["view", "changes"]
         case .uiScreen: return ["name"]
         }
     }
@@ -534,6 +546,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .assistantModelDownload: return ["state", "pct"]
         case .assistantModelStatus: return ["status", "reason"]
         case .assistantPromptTrimmed: return ["dropped", "tokens", "budget"]
+        case .assistantReport: return ["result", "reason", "answer_len"]
         case .assistantRequest: return ["kind", "name", "ms", "ok", "results", "query_len"]
         case .assistantTurn: return ["path", "intent", "ms", "blocks", "query_len", "fallback", "tool_calls"]
         case .authAttestFailed: return ["kind", "error", "domain", "code", "status", "retry_after_s"]
@@ -552,6 +565,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .lifecycleBackground: return ["fg_s"]
         case .lifecycleCrash: return ["kind", "report_id", "reason"]
         case .lifecycleDeepLink: return ["kind", "target"]
+        case .lifecycleJourneyMark: return ["step", "status", "http", "error"]
         case .lifecycleEventJoined: return ["event_id", "via"]
         case .lifecycleEventLeft: return ["event_id", "reason"]
         case .lifecycleExitReason: return ["reason", "status", "importance"]
@@ -651,6 +665,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .uiBanner: return ["kind", "shown"]
         case .uiErrorShown: return ["kind", "status"]
         case .uiHang: return ["ms"]
+        case .uiLayoutLoop: return ["view", "changes"]
         case .uiScreen: return ["name", "id"]
         }
     }

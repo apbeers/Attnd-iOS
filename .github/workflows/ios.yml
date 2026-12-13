@@ -18,10 +18,13 @@
 # Xcode's compilation cache (CAS) is kept between runs per job (actions/cache, keyed on the Xcode version;
 # only pushes save it). Mac minutes cost ~10x Linux minutes, so anything that only waits on Apple runs on Linux.
 # Docs-only commits don't run; a newer push to develop cancels the older run (main never cancels).
+# The docs check and the architecture rules run in arch.yml (Linux, every push), not here.
 #
 # LEAN MODE (early build-out, Nov 2026): on pushes to develop only "Archive & upload" runs. "Test" runs on
 # main (releases) and manual runs, or on every push when the repository variable CI_FULL is 'true'; the two
-# integration suites run only with CI_FULL. Pure logic is checked on Linux before pushing (CLAUDE.md, CI).
+# integration suites run only with CI_FULL, or in a manual run with tests_only (Test alone, no archive: the weekly
+# maintenance run checks the shipped client on main against the new server this way). Pure logic is checked on Linux
+# before pushing (CLAUDE.md, CI).
 # Full pipeline + how to restore it: attnd-web docs/system/ci-pipelines.md.
 #
 # Signing is manual: the stored Apple Distribution certificate and App Store profiles (IOS_DIST_CERT_*,
@@ -44,6 +47,10 @@ on:
         description: 'main only: also submit the new version for App Review (released when approved)'
         type: boolean
         default: false
+      tests_only:
+        description: 'Only the Test job, with both integration suites (no archive, nothing uploaded); on main = the shipped client against the servers'
+        type: boolean
+        default: false
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -62,8 +69,6 @@ jobs:
       COMPILATION_CACHE_DIR: build/CompilationCache
     steps:
       - uses: actions/checkout@v7
-      - name: Docs check
-        run: python3 scripts/docs/check.py
       - name: Select Xcode ${{ vars.XCODE_VERSION || '27.2' }}
         env:
           XCODE_VERSION: ${{ vars.XCODE_VERSION || '27.2' }}
@@ -85,15 +90,15 @@ jobs:
       # Live API tests through the app's APIClient. Server and key reach the test process as
       # TEST_RUNNER_ATTND_IT_* (scripts/ci/test.sh). They never gate a release on main.
       - name: Integration · dev
-        if: ${{ vars.CI_FULL == 'true' && !cancelled() && steps.build.outcome == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-        continue-on-error: ${{ github.ref == 'refs/heads/main' }}
+        if: ${{ (vars.CI_FULL == 'true' || inputs.tests_only) && !cancelled() && steps.build.outcome == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        continue-on-error: ${{ github.ref == 'refs/heads/main' && !inputs.tests_only }}
         env:
           ATTND_IT_SERVER: dev.attnd.app
           ATTND_IT_KEY: ${{ secrets.ATTND_API_KEY }}
         run: bash scripts/ci/test.sh integration "Integration · dev"
       - name: Integration · prod
         id: prod
-        if: ${{ vars.CI_FULL == 'true' && !cancelled() && steps.build.outcome == 'success' && github.event_name != 'pull_request' }}
+        if: ${{ (vars.CI_FULL == 'true' || inputs.tests_only) && !cancelled() && steps.build.outcome == 'success' && github.event_name != 'pull_request' }}
         continue-on-error: true
         env:
           ATTND_IT_SERVER: attnd.app
@@ -121,7 +126,7 @@ jobs:
 
   archive:
     name: Archive & upload
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
+    if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.tests_only)) && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
     runs-on: ${{ vars.MACOS_RUNNER || 'xcode-27' }}
     timeout-minutes: 60
     environment: ${{ github.ref == 'refs/heads/main' && 'production' || 'dev' }}
@@ -135,9 +140,6 @@ jobs:
       COMPILATION_CACHE_DIR: build/CompilationCache
     steps:
       - uses: actions/checkout@v7
-      - name: Docs check (warning only)
-        continue-on-error: true
-        run: python3 scripts/docs/check.py
       - name: Select Xcode ${{ vars.XCODE_VERSION || '27.2' }}
         env:
           XCODE_VERSION: ${{ vars.XCODE_VERSION || '27.2' }}

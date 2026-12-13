@@ -83,6 +83,7 @@ struct SettingsView: View {
 
             // MARK: - Permissions (batch 7): the system's answer, and Attnd's own switch when allowed
             PermissionsSection(showUserLocation: $state.showUserLocation,
+                               showsLocation: appState.hasMap,
                                wantsNotifications: $wantsNotifications,
                                isUpdatingNotifications: isUpdatingNotifications)
 
@@ -365,31 +366,14 @@ private struct OptionsEventRows: View {
         let sections = appState.screenSections(.optionsEvent, now: .now) { bundle, state in
             ScreenFacts.event(bundle, state)
         }
+        // The one renderer draws each row (ScreenComponentView's Options branches).
         ForEach(sections, id: \.type) { section in
-            row(section)
-        }
-    }
-
-    @ViewBuilder
-    private func row(_ section: LayoutSection) -> some View {
-        switch section.type {
-        case "header":
-            EventHeader(event: event, logoUrl: appState.logoUrl)
-        case "website":
-            if let website = event.websiteUrl {
-                EventWebsiteLink(url: website)
-            }
-        case "event_info_link":
-            // API-018: FAQ, amenities, getting there… (the event's info page).
-            if event.context != nil {
-                NavigationLink {
-                    EventInfoView()
-                } label: {
-                    Label(section.title ?? "FAQ, Amenities & Getting There", systemImage: "info.circle")
-                }
-            }
-        default:
-            EmptyView()
+            ScreenComponentView(
+                component: ComponentCatalogue.component(section, screen: .optionsEvent),
+                now: .now,
+                open: { appState.open($0) },
+                subject: .event(event)
+            )
         }
     }
 }
@@ -459,8 +443,10 @@ struct EventWebsiteLink: View {
 /// Location and Notifications with the system's status. Allowed: a switch for Attnd (location =
 /// the dot and walk times; notifications = the event's opt-in, sent as `subscribed`). Denied or
 /// never asked: a button to the right Settings page. Refreshed whenever the scene becomes active.
+/// No Location row in an event without a map (API-034, `showsLocation` false).
 private struct PermissionsSection: View {
     @Binding var showUserLocation: Bool
+    var showsLocation = true
     @Binding var wantsNotifications: Bool
     let isUpdatingNotifications: Bool
 
@@ -474,7 +460,9 @@ private struct PermissionsSection: View {
 
     var body: some View {
         Section {
-            if locationAllowed {
+            if !showsLocation {
+                EmptyView()
+            } else if locationAllowed {
                 Toggle(isOn: $showUserLocation) {
                     Label("Location", systemImage: "location")
                     Text("Allowed · your dot on the map and walk times")
@@ -504,7 +492,9 @@ private struct PermissionsSection: View {
         } header: {
             Text("Permissions")
         } footer: {
-            Text("When iOS already allows them, Attnd turns both on for every event you join.")
+            Text(showsLocation
+                 ? "When iOS already allows them, Attnd turns both on for every event you join."
+                 : "When iOS already allows notifications, Attnd turns them on for every event you join.")
         }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }

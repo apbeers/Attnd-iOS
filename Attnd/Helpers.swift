@@ -90,7 +90,7 @@ enum EventTimeFormat {
         var style = Date.FormatStyle.dateTime.hour(.defaultDigits(amPM: .omitted)).minute()
         style.timeZone = timeZone
         style.locale = locale
-        return date.formatted(style)
+        return ClockText.unpadded(date.formatted(style), locale: locale)
     }
 
     /// "Sun 10:00" (weekday + clock without AM/PM).
@@ -98,7 +98,7 @@ enum EventTimeFormat {
         var style = Date.FormatStyle.dateTime.weekday(.abbreviated).hour(.defaultDigits(amPM: .omitted)).minute()
         style.timeZone = timeZone
         style.locale = locale
-        return date.formatted(style)
+        return ClockText.unpadded(date.formatted(style), locale: locale)
     }
 
     /// "7:30 PM" today (in the event's zone), otherwise "Sat 7:30 PM".
@@ -161,11 +161,12 @@ enum HexColor {
 // MARK: - Deep links / QR codes
 
 enum DeepLink {
-    /// `https://attnd.app/join/<event_code>/` → "<event_code>". Only the path is checked.
+    /// `https://attnd.app/join/<event_code>/` → "<event_code>". Only the path is checked; `join` in any case (an
+    /// all-caps QR code or a capitalised typed link: attnd-web docs/system/auth-and-links.md → Join links).
     static func eventCode(from url: URL) -> String? {
         // pathComponents for /join/FWFM2026/ → ["/", "join", "FWFM2026"]
         let parts = url.pathComponents
-        guard parts.count >= 3, parts[1] == "join", !parts[2].isEmpty else { return nil }
+        guard parts.count >= 3, parts[1].lowercased() == "join", !parts[2].isEmpty else { return nil }
         return parts[2]
     }
 
@@ -175,7 +176,7 @@ enum DeepLink {
         guard !trimmed.isEmpty else { return nil }
         if let url = URL(string: trimmed), url.scheme != nil {
             let parts = url.pathComponents.filter { $0 != "/" }
-            if let joinIndex = parts.firstIndex(of: "join"), parts.indices.contains(joinIndex + 1) {
+            if let joinIndex = parts.firstIndex(where: { $0.lowercased() == "join" }), parts.indices.contains(joinIndex + 1) {
                 return parts[joinIndex + 1]
             }
             // A shared plan's QR code (`/p/<code>/<payload>`, API-015) joins its event.
@@ -185,6 +186,15 @@ enum DeepLink {
             return nil
         }
         return trimmed
+    }
+
+    /// What the launch screen's field joins with: a pasted or typed join link (`http(s)://…`, any case) gives its code,
+    /// anything else (a code or an event's name) is looked up as typed.
+    static func eventCode(fromTyped raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        guard lower.hasPrefix("https://") || lower.hasPrefix("http://") else { return trimmed }
+        return eventCode(fromScanned: trimmed) ?? trimmed
     }
 
     /// The website's "Open in Attnd" button on iPhone (attnd-web `live_on_phone`): Safari doesn't open a Universal
@@ -240,11 +250,15 @@ enum LiveRefreshPolicy {
     static let withoutPush: Duration = .seconds(60)
     /// Push works: a slow safety poll in case a silent push is dropped or throttled.
     static let withPush: Duration = .seconds(5 * 60)
-    /// The last refresh failed (offline): try again sooner, so the offline badge clears quickly.
-    static let afterFailure: Duration = .seconds(15)
+    /// The first retry after a failed refresh (offline, server down), so the offline badge clears quickly;
+    /// further failures in a row back off from it (`RetryBackoff.refreshRetry`: doubling to 5 min, ±20 %).
+    static let afterFailure: Duration = .seconds(RetryBackoff.refreshFirst)
 
-    static func interval(canReceivePush: Bool, lastRefreshFailed: Bool = false) -> Duration {
-        if lastRefreshFailed { return afterFailure }
+    /// 5 min with push, 60 s without; after `failures` failed refreshes in a row the retry backoff instead
+    /// (`jitterUnit`: a uniform random number in 0…1, drawn once per failure so the interval stays put
+    /// between failures). A success resets `failures`; pull to refresh never waits for this.
+    static func interval(canReceivePush: Bool, failures: Int = 0, jitterUnit: Double = 0.5) -> Duration {
+        if failures > 0 { return .milliseconds(Int((RetryBackoff.refreshRetry(failures: failures, unit: jitterUnit) * 1000).rounded())) }
         return canReceivePush ? withPush : withoutPush
     }
 
@@ -528,14 +542,105 @@ struct SupportInfo: Hashable, Sendable {
     }
 }
 
+// MARK: - Story clock ("See it work")
+
+/// "See it work" (attnd-web docs/web/see-it-work-story.md): screenshot mode at a given event-local time.
+/// The device clock stays real; instead the bundle is rebased in memory: every time moves by `delta`
+/// and the event's zone becomes a fixed offset, so that the event's first day opens at `opens` and the
+/// real "now" reads `clock` (to the minute, a few seconds past it). The shown date is the event day
+/// moved by whole days to keep the offset within ±12 h of the zone's own. Updates not sent by then
+/// are dropped. Pure; the same cases as Android's `StoryClockTest` (DisplayLogicTests).
+struct StoryClock: Sendable, Equatable {
+    /// Minutes after the event-local midnight.
+    var clock: Int
+    var opens: Int
+
+    /// The capture happens a few seconds after the bundle is applied: "now" reads the clock then.
+    static let lead: TimeInterval = 8
+
+    /// nil unless `clock` is "HH:MM" (24 h); `opens` defaults to 10:00.
+    init?(clock: String?, opens: String?) {
+        guard let clock = Self.minutes(clock) else { return nil }
+        self.clock = clock
+        self.opens = Self.minutes(opens) ?? 600
+    }
+
+    init(clockMinutes: Int, opensMinutes: Int) {
+        clock = clockMinutes
+        opens = opensMinutes
+    }
+
+    /// "13:05" → 785; nil for anything else.
+    static func minutes(_ text: String?) -> Int? {
+        let parts = (text ?? "").split(separator: ":")
+        guard parts.count == 2, parts[0].count <= 2, parts[1].count == 2,
+              let hour = Int(parts[0]), let minute = Int(parts[1]),
+              (0..<24).contains(hour), (0..<60).contains(minute) else { return nil }
+        return hour * 60 + minute
+    }
+
+    struct Shift: Sendable, Equatable {
+        /// Added to every time of the bundle.
+        var delta: TimeInterval
+        /// The fixed offset the event's times are shown in (whole minutes).
+        var secondsFromGMT: Int
+    }
+
+    /// The shift for an event starting at `eventStart` in `timeZone`, at real time `now`; nil when the
+    /// offset would leave ±18 h.
+    func shift(eventStart: Date, timeZone: TimeZone, now: Date) -> Shift? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let day = calendar.startOfDay(for: eventStart)
+        guard let opensAt = calendar.date(byAdding: .minute, value: opens, to: day),
+              let clockAt = calendar.date(byAdding: .minute, value: clock, to: day) else { return nil }
+        let offset = timeZone.secondsFromGMT(for: clockAt)
+        let ahead = now.addingTimeInterval(Self.lead).timeIntervalSince(clockAt)
+        let days = (ahead / 86_400).rounded()
+        let rest = ahead - days * 86_400
+        // Rounded up to the minute, so "now" reads the clock or a few seconds past it, never a minute early.
+        let shown = Int(((Double(offset) - rest) / 60).rounded(.up)) * 60
+        guard abs(shown) <= 18 * 3600 else { return nil }
+        let delta = opensAt.timeIntervalSince(eventStart) + days * 86_400 + Double(offset - shown)
+        return Shift(delta: delta, secondsFromGMT: shown)
+    }
+
+    /// The bundle rebased (see the type): times moved, the zone fixed, unsent updates dropped.
+    /// Unchanged when the event has no start (nor any timed item) or the shift fails.
+    func apply(to bundle: EventBundle, now: Date) -> EventBundle {
+        guard let start = bundle.event.startTime ?? bundle.schedule.compactMap(\.startTime).min(),
+              let shift = shift(eventStart: start, timeZone: bundle.event.timeZone, now: now),
+              let zone = TimeZone(secondsFromGMT: shift.secondsFromGMT) else { return bundle }
+        func move(_ date: Date?) -> Date? { date?.addingTimeInterval(shift.delta) }
+        var bundle = bundle
+        bundle.event.startTime = move(bundle.event.startTime)
+        bundle.event.endTime = move(bundle.event.endTime)
+        bundle.event.timeZoneIdentifier = zone.identifier
+        bundle.schedule = bundle.schedule.map { item in
+            var item = item
+            item.startTime = move(item.startTime)
+            item.endTime = move(item.endTime)
+            return item
+        }
+        bundle.notifications = bundle.notifications.compactMap { note in
+            var note = note
+            note.sendTime = move(note.sendTime)
+            if let sent = note.sendTime, sent > now { return nil }
+            return note
+        }
+        return bundle
+    }
+}
+
 // MARK: - Screenshot mode (App Store screenshots)
 
 /// App Store screenshot mode, driven by launch arguments from `scripts/ci/screenshots.sh`:
 ///
 ///     -AttndScreenshotMode YES -AttndScreen <home|map|map-pane|locations|location|schedule|updates|assistant|
-///                                            live-activity|live-activity-preview|orientation-probe>
+///                                            live-activity|live-activity-preview|orientation-probe|
+///                                            walk|urgent|wrap|heart|ask>
 ///     [-AttndEventCode DEMO] [-AttndLocation "Main Stage"] [-AttndScheduleStyle now_next]
-///     [-AttndPane now_next] [-AttndSettleSeconds 4]
+///     [-AttndPane now_next] [-AttndSettleSeconds 4] [-AttndStoryClock 13:00 -AttndStoryOpens 10:30]
 ///
 /// (or the environment: ATTND_SCREENSHOT_MODE=1, ATTND_SCREEN=map — `simctl launch` passes
 /// SIMCTL_CHILD_-prefixed variables). Launch arguments land in UserDefaults' volatile argument
@@ -556,6 +661,12 @@ struct SupportInfo: Hashable, Sendable {
 /// points, or "failed <reason>"), which the script waits for before capturing (and uses to check
 /// that the iPhone Duo really shows its unfolded inner display); `Documents/attnd-screenshot-background`
 /// once the scene went to the background (the simulator was locked).
+///
+/// The "See it work" story states (attnd-web docs/web/see-it-work-story.md): `walk`, `urgent`, `wrap`,
+/// `heart`, `ask` and `launch`, and a story clock (`storyClock`, `StoryClock`) that rebases the bundle in memory so
+/// the event-local time reads `-AttndStoryClock` on a day that opens at `-AttndStoryOpens`. With a clock the
+/// ready marker is joined by `Documents/attnd-story-elements.json`: the frames of the views tagged with
+/// `storyElement(_:)` in percent of the window.
 struct ScreenshotMode: Sendable, Equatable {
 
     enum Screen: String, Sendable, CaseIterable {
@@ -578,32 +689,66 @@ struct ScreenshotMode: Sendable, Equatable {
         case liveActivity = "live-activity"
         /// The Live Activity's Lock Screen view drawn by the app on a Lock Screen–style background.
         case liveActivityPreview = "live-activity-preview"
+        /// Story: the Map tab on `locationName` with the walk from the simulator's position (the
+        /// capture script sets it and grants location; the only screen that shows the position).
+        case walk
+        /// Story: Home with an urgent update ("Gates moved to Lot B", `urgentUpdate`) just sent.
+        case urgent
+        /// Story: the Live Activity's Lock Screen view after the day (`wrapSeed`: "That's a wrap").
+        case wrap
+        /// Story: the Schedule tab's My Schedule, the next set just added.
+        case heart
+        /// Story: Ask Attnd over Home answering `askTurns`.
+        case ask
+        /// Story: the launch screen (join by scanning, nearby or the code), no event joined.
+        case launch
 
         var tab: EventTab {
             switch self {
-            case .home, .assistant, .liveActivity, .liveActivityPreview: return .home
-            case .map, .mapPane, .orientationProbe: return .map
+            case .home, .assistant, .liveActivity, .liveActivityPreview, .urgent, .wrap, .ask, .launch: return .home
+            case .map, .mapPane, .orientationProbe, .walk: return .map
             case .locations, .location: return .locations
-            case .schedule:             return .schedule
+            case .schedule, .heart:     return .schedule
             case .updates:              return .notifications
             }
         }
 
-        /// Screens that show My schedule: a few entries are put in it (in memory, `seed`).
+        /// Screens that show My schedule: a few entries are put in it (in memory, `seed`; `wrapSeed`
+        /// for `wrap`).
         var seedsMySchedule: Bool {
             switch self {
-            case .home, .assistant, .liveActivity, .liveActivityPreview: return true
+            case .home, .assistant, .liveActivity, .liveActivityPreview, .urgent, .wrap, .heart, .ask: return true
             default: return false
             }
         }
 
-        var showsLiveActivity: Bool { self == .liveActivity || self == .liveActivityPreview }
+        /// The screens that draw the Live Activity's Lock Screen view in the app (`LiveActivityScreenshotView`).
+        var drawsLockScreen: Bool { self == .liveActivityPreview || self == .wrap }
+
+        var showsLiveActivity: Bool { self == .liveActivity || drawsLockScreen }
+
+        /// Only the story's `walk` shows the user's position (and so walk times and the route).
+        var showsPosition: Bool { self == .walk }
+
+        /// The screens that open Ask Attnd with fixed turns.
+        var asksAssistant: Bool { self == .assistant || self == .ask }
     }
 
     /// What the `assistant` screen asks, in order: both answered by the rule-based router (the
     /// on-device model is never used in screenshot mode). The second is a plan request
     /// (`PlanProposals.sequence`), so the chat ends on a proposal card.
     static let assistantTurns = ["What's on now?", "Music, then tacos, then more music"]
+
+    /// What the story's `ask` screen asks (the router again).
+    static let askTurns = ["Tacos near the main stage"]
+
+    /// The turns for a screen that `asksAssistant`.
+    static func turns(for screen: Screen) -> [String] {
+        screen == .ask ? askTurns : assistantTurns
+    }
+
+    /// The story's urgent update (`urgent`): sent 2 minutes before the story time.
+    static let urgentUpdate = (title: "Gates moved to Lot B", body: "The main gate is closed for the storm cleanup. Use the Lot B gate on Main St; shuttles run every 10 minutes.")
 
     /// My schedule for the screens that show it (in memory only, never stored): the set on now
     /// (the latest one that started), then up to three later sets at another place than the one
@@ -630,8 +775,30 @@ struct ScreenshotMode: Sendable, Equatable {
         return (picked.map(\.item.id), place)
     }
 
+    /// The story's `wrap` My schedule: the day's last items that ended by `now` (the latest end
+    /// first when picking, at most 3, each at another place and not overlapping the one picked after
+    /// it), in time order, so the follow shows the end-of-day summary. Pure (DisplayLogicTests).
+    static func wrapSeed(schedule: [ScheduleItem], now: Date) -> [Int] {
+        let ended = schedule
+            .compactMap { item -> (start: Date, end: Date, item: ScheduleItem)? in
+                guard let start = item.startTime, item.locationId != nil else { return nil }
+                let end = item.endTime.flatMap { $0 > start ? $0 : nil } ?? start.addingTimeInterval(3600)
+                guard end <= now, now.timeIntervalSince(end) < 12 * 3600 else { return nil }
+                return (start, end, item)
+            }
+            .sorted { ($0.end, $0.item.id) > ($1.end, $1.item.id) }
+        var picked: [(start: Date, end: Date, item: ScheduleItem)] = []
+        for entry in ended where picked.count < 3 {
+            if let later = picked.last, entry.end > later.start || entry.item.locationId == later.item.locationId { continue }
+            picked.append(entry)
+        }
+        return picked.reversed().map(\.item.id)
+    }
+
     var screen: Screen = .map
     var eventCode: String = "DEMO"
+    /// "See it work": the event-local time the screen shows (nil: real time, the store screenshots).
+    var storyClock: StoryClock? = nil
     var locationName: String = "Main Stage"
     var scheduleStyle: ScheduleStyle = .nowNext
     var pane: SecondaryPane = .nowNext
@@ -668,6 +835,25 @@ struct ScreenshotMode: Sendable, Equatable {
         if let raw = value("AttndSettleSeconds", "ATTND_SETTLE_SECONDS"), let seconds = Double(raw), seconds >= 0 {
             settleSeconds = seconds
         }
+        storyClock = StoryClock(clock: value("AttndStoryClock", "ATTND_STORY_CLOCK"),
+                                opens: value("AttndStoryOpens", "ATTND_STORY_OPENS"))
+    }
+
+    /// Whether this launch may show the user's position: always outside screenshot mode, else only
+    /// the story's `walk`.
+    static var allowsPosition: Bool { current.map { $0.screen.showsPosition } ?? true }
+
+    /// The bundle as this screenshot shows it, in memory only: rebased by the story clock (when
+    /// there is one, `StoryClock.apply`) and, for `urgent`, with the story's urgent update.
+    func storyBundle(_ bundle: EventBundle, now: Date) -> EventBundle {
+        guard let storyClock else { return bundle }
+        var bundle = storyClock.apply(to: bundle, now: now)
+        if screen == .urgent {
+            let id = (bundle.notifications.map(\.id).max() ?? 0) + 1
+            bundle.notifications.insert(AppNotification(id: id, title: Self.urgentUpdate.title, body: Self.urgentUpdate.body,
+                                                        sendTime: now.addingTimeInterval(-120), priority: .urgent), at: 0)
+        }
+        return bundle
     }
 
     /// The server's display config with what makes screenshots complete and deterministic:

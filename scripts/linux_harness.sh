@@ -14,7 +14,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PKG="$ROOT/build/linux-harness"
 TESTS=(PlannerFixture AssistantFixture AssistantRouterTests ConversationContextTests PlanProposalTests
        AssistantFlowTests MyScheduleTests LiveFollowTests AssistantBlocksTests AssistantExtrasTests PlanEditingTests PlanRequestTests PlannerTests
-       ComponentTests CountdownTextTests AssistantEvalData AssistantEval AssistantEvalTests LogCatalogueTests)
+       ComponentTests CountdownTextTests AssistantEvalData AssistantEval AssistantEvalTests LogCatalogueTests JourneyProbeTests
+       NetworkPolicyTests AnswerReportTests TabLayoutTests)
 [[ -n "${HARNESS_TESTS:-}" ]] && read -r -a TESTS <<< "$HARNESS_TESTS"
 APPLE='^import (SwiftUI|UIKit|MapKit|CoreLocation|ActivityKit|AppIntents|FoundationModels|MetricKit|Security|CryptoKit|Network|os|Observation|DeviceCheck|WebKit|VisionKit|Vision|ImageIO|UserNotifications|CoreSpotlight|CoreImage|UniformTypeIdentifiers)$'
 SKIP=(APIClient.swift Diagnostics.swift Helpers.swift)
@@ -47,6 +48,13 @@ done
     echo "  static func $level(_ event: LogEvent, _ msg: @autoclosure () -> String = \"\", _ fields: @autoclosure () -> LogFields = [:]) {}"
   done
   echo '  static func caught(_ error: Error, _ cat: LogCategory, _ context: String, level: LogLevel = .error, _ fields: @autoclosure () -> LogFields = [:]) {}'
+  echo '}'
+  # APIClient.swift (Security, Network) isn't compiled here: what JourneyProbe touches, inert.
+  echo 'enum ServerSwitch { static let productionHost = "attnd.app" }'
+  echo 'final class APIClient: Sendable {'
+  echo '  static let serverHost = ServerSwitch.productionHost'
+  echo '  static let shared = APIClient()'
+  echo '  func postJourneyMark(attendToken: String, step: String, detail: [String: String]) async -> Int { 0 }'
   echo '}'
   awk '/^\/\/ MARK: - ISO 8601 parsing/{on=1} /^\/\/ MARK: - Deep links/{on=0} on' "$ROOT/Attnd/Helpers.swift"
 } > "$PKG/Sources/Attnd/LinuxShims.swift"

@@ -128,6 +128,48 @@ final class AssistantRouterTests: XCTestCase {
         }
     }
 
+    /// API-034, the same cases and words as Android's: a schedule-only event (no place has a
+    /// coordinate), and an event whose tabs leave out the Map.
+    func testScheduleOnlyEvent() {
+        var noMap = AssistantFixture.ctx()
+        noMap.bundle.locations = noMap.bundle.locations.map { var l = $0; l.latitude = nil; l.longitude = nil; return l }
+        XCTAssertFalse(noMap.bundle.hasMap)
+        func text(_ input: String, _ ctx: RouterContext) -> String? {
+            AssistantRouter.route(input, ctx).blocks.compactMap { if case .text(let t) = $0 { t } else { nil } }.first
+        }
+        func json(_ input: String, _ ctx: RouterContext) -> String { BlockJSON.encode(AssistantRouter.route(input, ctx).turn).encoded }
+
+        // "What's on": no "Show the map" chip without the Map tab.
+        XCTAssertFalse(json("what's on tonight", noMap).contains("Show the map"))
+        var hiddenTab = AssistantFixture.ctx()
+        hiddenTab.bundle.display.tabs = [.schedule, .locations]
+        XCTAssertFalse(json("what's on tonight", hiddenTab).contains("Show the map"))
+        XCTAssertTrue(json("what's on tonight", AssistantFixture.ctx()).contains("Show the map"))
+
+        // "How far": the place has no map location (not "Turn on location").
+        XCTAssertEqual(text("how far is taco row", noMap), "Taco Row has no map location.")
+        XCTAssertEqual(text("how far is taco row", AssistantFixture.ctx()), "Turn on location to see how far Taco Row is.")
+        XCTAssertFalse(json("how far is taco row", noMap).contains("directions"))
+
+        // "Show X on the map" needs a coordinate.
+        XCTAssertEqual(text("show taco row on the map", noMap), "Taco Row has no place on the map.")
+        XCTAssertTrue(AssistantRouter.route("show taco row on the map", noMap).actions.isEmpty)
+        XCTAssertEqual(text("show taco row on the map", AssistantFixture.ctx()), "Showing Taco Row on the map.")
+
+        // "Near me" with no pinned place: the event has no map (no "Turn on location", no map block).
+        XCTAssertEqual(AssistantRouter.route("near me", noMap).intent, .nearMe)
+        XCTAssertEqual(text("near me", noMap), "This event has no map.")
+        XCTAssertEqual(text("food near me", noMap), "This event has no map.")
+        XCTAssertFalse(json("food near me", noMap).contains(#""type":"map""#))
+        XCTAssertFalse(json("food near me", noMap).contains("Show on map"))
+        XCTAssertTrue(json("food near me", noMap).contains("carousel"), "the matching places, unsorted")
+
+        // "Show the map" without a Map tab.
+        XCTAssertEqual(text("show the map", noMap), "This event has no map.")
+        XCTAssertTrue(AssistantRouter.route("show the map", hiddenTab).actions.isEmpty)
+        XCTAssertEqual(text("show the map", AssistantFixture.ctx()), "Opening the map.")
+    }
+
     func testSpecCasesInWords() {
         let ctx = AssistantFixture.ctx()
         // "tacos" → the place card for Taco Row (places lead), then the item, then chips.

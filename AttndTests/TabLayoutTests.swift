@@ -117,4 +117,47 @@ final class TabLayoutTests: XCTestCase {
         nav.reset()
         XCTAssertEqual(nav, MapNavigation())
     }
+
+    // MARK: - Schedule-only events (API-034): `display.map`, `EventBundle.hasMap`, no Map tab
+
+    private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+        try JSONDecoder().decode(type, from: Data(json.utf8))
+    }
+
+
+    func testDisplay_Map_API034() throws {
+        XCTAssertEqual(try decode(DisplayConfig.self, #"{"map":false}"#).map, false)
+        XCTAssertEqual(try decode(DisplayConfig.self, #"{"map":true}"#).map, true)
+        XCTAssertNil(try decode(DisplayConfig.self, "{}").map, "missing: not sent")
+        XCTAssertNil(try decode(DisplayConfig.self, #"{"map":"no"}"#).map, "a wrong type is not sent")
+    }
+
+    func testBundle_HasMap_API034() throws {
+        let pinned = #"[{"id":5,"name":"Grill","latitude":32.74,"longitude":-97.36}]"#
+        let unpinned = #"[{"id":5,"name":"Grill","latitude":null,"longitude":null},{"id":6,"name":"Tent","latitude":0,"longitude":0}]"#
+        func bundle(_ display: String, _ locations: String) throws -> EventBundle {
+            try decode(EventBundle.self, #"{"event":{"id":1},"display":\#(display),"locations":\#(locations)}"#)
+        }
+        // Sent: the server's word, whatever the coordinates.
+        XCTAssertFalse(try bundle(#"{"map":false}"#, pinned).hasMap)
+        XCTAssertTrue(try bundle(#"{"map":true}"#, unpinned).hasMap)
+        // Missing: any place with a valid coordinate (null and 0,0 aren't).
+        XCTAssertTrue(try bundle("{}", pinned).hasMap)
+        XCTAssertFalse(try bundle("{}", unpinned).hasMap)
+        XCTAssertFalse(try bundle("{}", "[]").hasMap)
+        // No map: no Map tab, listed or default; a Map-only list keeps Home and the Schedule.
+        let noMap = try bundle(#"{"tabs":["map","schedule","notifications"],"default_tab":"map"}"#, unpinned)
+        XCTAssertEqual(noMap.tabLayout.tabs, [.home, .schedule, .notifications])
+        XCTAssertEqual(noMap.tabLayout.defaultTab, .home)
+        XCTAssertFalse(noMap.showsMapTab)
+        XCTAssertFalse(noMap.canShowOnMap(5))
+        XCTAssertEqual(try bundle("{}", unpinned).tabLayout.tabs, [.home, .locations, .schedule, .notifications])
+        XCTAssertEqual(try bundle(#"{"tabs":["map"]}"#, unpinned).tabLayout.tabs, [.home, .schedule])
+        let withMap = try bundle("{}", pinned)
+        XCTAssertEqual(withMap.tabLayout.tabs, [.home, .map, .locations, .schedule, .notifications])
+        XCTAssertTrue(withMap.canShowOnMap(5))
+        XCTAssertFalse(withMap.canShowOnMap(6), "not a place")
+        // A map, but the organizer's tabs leave out the Map tab: nothing opens on it.
+        XCTAssertFalse(try bundle(#"{"tabs":["schedule"]}"#, pinned).canShowOnMap(5))
+    }
 }

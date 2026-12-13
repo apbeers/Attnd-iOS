@@ -76,10 +76,12 @@ the App Store screenshot's activity (below).
   (`com.apple.developer.usernotifications.time-sensitive`) is in `Attnd.entitlements` only (not the clip's: unverified
   that App Clip App IDs offer it; without it the clip's alerts arrive as active); the urgent alert push uses
   `interruption-level: time-sensitive`.
-- **Links**: scheme `attnd-live` (`CFBundleURLTypes`), routed by `AttndApp.onOpenURL` →
+- **Links**: scheme `attnd-live` (`CFBundleURLTypes`), routed by `AttndApp.onOpenURL` (`AppState.handleOpenURL`) →
   `AppState.openLiveActivityLink`; a timed place opens `place/<id>`; `attnd-live://event/<id>/plan` opens Ask Attnd
   (the Schedule tab without the model). Buttons are `LiveActivityIntent`s, on the Lock Screen and the expanded Dynamic
-  Island only (compact / minimal are tap-to-open): Skip and Map (per `buttons`), Dismiss (urgent). Skips are stored in
+  Island only (compact / minimal are tap-to-open): Skip and Map (per `buttons`), Dismiss (urgent). Map only when the
+  place it opens (Next's, else Now's) has a valid coordinate and the Map tab is shown (API-034, as Android:
+  `LiveActivityPlanner.decorate(mapPlaces:)` drops `map` from `buttons`). Skips are stored in
   `EventPersonalState.skippedItems`.
 - **Views** (every presentation shows Now and Next):
   - **Lock Screen** (Apple's limit 84–160 pt tall, 14 pt margins: content ≤ 126 pt): one header row with the event name
@@ -90,7 +92,8 @@ the App Store screenshot's activity (below).
     the buttons. StandBy uses it too. End of day: "That's a wrap for today".
   - **Dynamic Island**: compact leading = Now's name (short), trailing = Next's countdown; where
     `isDynamicIslandLimitedInWidth` (iPhone Duo's vertical island on the outer right edge, behind `IOS27_SDK`) a
-    progress ring and Next's clock time; the trailing region is never empty. Minimal: progress ring or icon. Expanded:
+    progress ring and Next's clock time (`ActivityStyle.shortClock`, unpadded by `ClockText`: "4:30", never iOS
+    26.0's "04:30" in 12-hour locales); the trailing region is never empty. Minimal: progress ring or icon. Expanded:
     Now on top, Next with countdown, Then, the buttons; or the urgent block.
   - **Apple Watch Smart Stack and CarPlay**: `.supplementalActivityFamilies([.small])`, two lines (Now / Next); never an
     empty first line (the event's name), the countdown shrinks to fit, the hint while nothing is next.
@@ -127,3 +130,5 @@ the App Store screenshot's activity (below).
 None in behaviour. Platform mechanics: the Live Activity (scheduled start, "tap to follow" notification, Start Now,
 the stale note, a dismissed activity coming back on the next foreground visit) versus Android's Live Update are in
 Android's planner-and-live-update doc → Differences.
+
+The customer journey's probe reads the running activity (`LiveFollowController.journeySummary`: now, next, urgent, push token; Debug journey launches only, [testing](../testing.md) → Customer journey).

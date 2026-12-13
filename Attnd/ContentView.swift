@@ -254,6 +254,9 @@ struct ContentView: View {
         // button (My plan with the on-device model, else search) is on every tab (the Map tab
         // places it in its own trailing column, MapTab) and Options a toolbar item on the
         // Updates tab's root screen (else the first tab's).
+        // graph: element tabs
+        // graph: reads display.tabs, display.default_tab
+        // graph: navigates home, map, locations, schedule, updates
         TabView(selection: tabSelection) {
             ForEach(appState.tabs) { tab in
                 Tab(appState.title(of: tab), systemImage: tab.systemImage, value: tab) {
@@ -330,8 +333,8 @@ struct ContentView: View {
         // Fallback poll while the scene is active and an event is joined (ContentView
         // only exists then); silent `content_updated` pushes do the real work (API-007).
         // The interval (`LiveRefreshPolicy`) restarts the loop when it changes: 60 s
-        // without a push token, 5 min with one, 15 s while
-        // the last refresh failed. Silent: no spinners.
+        // without a push token, 5 min with one, and after failed refreshes 15 s doubling
+        // to 5 min (±20 %). Silent: no spinners.
         .task(id: LivePollKey(phase: scenePhase, eventId: appState.currentEvent?.id, interval: appState.liveRefreshInterval)) {
             guard scenePhase == .active, appState.currentEvent != nil else { return }
             let interval = appState.liveRefreshInterval

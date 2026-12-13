@@ -85,6 +85,21 @@ final class BusinessLogicTests: XCTestCase {
         XCTAssertNil(DeepLink.eventCode(fromScanned: "   "))
     }
 
+    /// Same cases as Android's JoinLinksTest.parseJoinCode_readsLinksInAnyCase (attnd-web
+    /// docs/system/auth-and-links.md → Join links).
+    func testDeepLink_LinksInAnyCase() {
+        XCTAssertEqual(DeepLink.eventCode(fromScanned: "HTTPS://dev.attnd.app/JOIN/E1NKJKMI/"), "E1NKJKMI")
+        XCTAssertEqual(DeepLink.eventCode(fromScanned: "HTTPS://ATTND.APP/JOIN/FWFM2026/"), "FWFM2026")
+        XCTAssertEqual(DeepLink.eventCode(fromScanned: "https://WWW.Attnd.App/Join/fwfm2026"), "fwfm2026")
+        XCTAssertEqual(DeepLink.previewToken(fromScanned: "HTTPS://DEV.ATTND.APP/JOIN/FWFM2026/?preview=tok"), "tok")
+        XCTAssertNil(DeepLink.eventCode(fromScanned: "HTTPS://ATTND.APP/EVENTS/FWFM2026/"))
+        XCTAssertEqual(DeepLink.eventCode(from: URL(string: "HTTPS://ATTND.APP/JOIN/FWFM2026/")!), "FWFM2026")
+        // The launch field: a typed link joins by its code; a code or a name is looked up as typed.
+        XCTAssertEqual(DeepLink.eventCode(fromTyped: " HTTPS://dev.attnd.app/JOIN/E1NKJKMI/ "), "E1NKJKMI")
+        XCTAssertEqual(DeepLink.eventCode(fromTyped: "fwfm2026"), "fwfm2026")
+        XCTAssertEqual(DeepLink.eventCode(fromTyped: "Fort Worth Food: Market"), "Fort Worth Food: Market")
+    }
+
     // MARK: - Query encoding
 
     func testQueryEncoding_SpecialCharacters() {
@@ -291,8 +306,13 @@ final class BusinessLogicTests: XCTestCase {
     func testLiveRefreshInterval_DependsOnPush() {
         XCTAssertEqual(LiveRefreshPolicy.interval(canReceivePush: true), .seconds(300))
         XCTAssertEqual(LiveRefreshPolicy.interval(canReceivePush: false), .seconds(60))
-        XCTAssertEqual(LiveRefreshPolicy.interval(canReceivePush: true, lastRefreshFailed: true), .seconds(15))
-        XCTAssertEqual(LiveRefreshPolicy.interval(canReceivePush: false, lastRefreshFailed: true), .seconds(15))
+        // After failed refreshes: 15 s with or without push, doubling to 5 min, ±20 % (Android's LiveUpdatesTest).
+        XCTAssertEqual(LiveRefreshPolicy.interval(canReceivePush: true, failures: 1), .seconds(15))
+        XCTAssertEqual(LiveRefreshPolicy.interval(canReceivePush: false, failures: 1), .seconds(15))
+        XCTAssertEqual(LiveRefreshPolicy.interval(canReceivePush: true, failures: 2), .seconds(30))
+        XCTAssertEqual(LiveRefreshPolicy.interval(canReceivePush: false, failures: 9), .seconds(300))
+        XCTAssertEqual(LiveRefreshPolicy.interval(canReceivePush: true, failures: 0), .seconds(300))
+        XCTAssertEqual(LiveRefreshPolicy.interval(canReceivePush: true, failures: 1, jitterUnit: 0), .seconds(12))
     }
 
     func testCanReceivePush_NeedsTokenAndRegistration() {

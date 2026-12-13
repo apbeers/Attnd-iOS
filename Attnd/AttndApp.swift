@@ -36,15 +36,7 @@ struct AttndApp: App {
                 // Live Activity regions and buttons (attnd-live://…), Universal Links, and the website's
                 // "Open in Attnd" button (attnd://join/<code>, attnd://p/<code>/<payload>; the app only).
                 .onOpenURL { url in
-                    if url.scheme == "https" || url.scheme == "http" {
-                        Task { await appDelegate.appState.handleDeepLink(url) }
-                    } else if url.scheme?.lowercased() == "attnd" {
-                        if let link = DeepLink.httpsURL(fromAppScheme: url) {
-                            Task { await appDelegate.appState.handleDeepLink(link) }
-                        }
-                    } else {
-                        Task { await appDelegate.appState.openLiveActivityLink(url) }
-                    }
+                    Task { await appDelegate.appState.handleOpenURL(url) }
                 }
         }
     }

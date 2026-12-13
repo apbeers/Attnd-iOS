@@ -128,6 +128,7 @@ struct ContextLinksSection: View {
 // MARK: - Location (inside its ScrollView)
 
 struct PlaceHoursLine: View {
+    // graph: reads locations[].context.hours
     let hours: String
 
     var body: some View {

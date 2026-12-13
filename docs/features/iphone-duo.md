@@ -84,7 +84,13 @@ Following Apple's "Preparing your app for iPhone Duo" and HIG "Designing for iPh
   (`DisplayLogic.swift`, tests `DisplayLogicTests.testInsets_*`): a vertical strip confines overlays to one side
   (trailing when it is ≥ 280 pt wide or the wider side), a strip along the top or bottom edge pushes them below /
   above it, a horizontal strip across the middle is left alone. The regions are read by `ReservedRegionProbe`, an
-  always-equal `EquatableView` in the background that re-runs only on geometry changes. The chat doesn't use it (its
+  always-equal `EquatableView` in the background that re-runs only on geometry changes. The probe sits behind a
+  `Color.clear` that takes exactly the space offered (the content is an overlay on it), so what it measures never
+  depends on the insets it sets: behind the padded content, which grows past the offer when it doesn't fit, the
+  insets fed back into the size and flipped on every layout pass (`DisplayLogicTests.testInsets_DependOnTheMeasuredContainer_…`;
+  the build 214 watchdog kill on an iPhone Duo). It stores whole points (`Insets.rounded`) and `RegionUpdateGate`
+  applies at most 6 changes a second; the next is held for the rest of the second and logged once as
+  `ui.layout_loop` (warning, so production uploads it with its breadcrumbs). The chat doesn't use it (its
   composer is a system inset and the arrangement splits on the fold).
 - **Detail columns**: `ScheduleItemDetailView` (`ScheduleView.swift`; two `List`s, 32 pt apart, both from the same
   top) and `LocationDetailView` (`LocationsView.swift`; one scroll view, two `VStack` columns 48 pt apart under the

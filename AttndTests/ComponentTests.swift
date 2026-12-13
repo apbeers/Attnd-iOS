@@ -27,6 +27,42 @@ final class ComponentTests: XCTestCase {
         XCTAssertNil(ComponentCatalogue.chat("weather"))
     }
 
+    /// Shared screens §5 (Android `ComponentTest.detailScreensHandTheirSectionsToTheOneRenderer`): a
+    /// detail screen's section reaches the renderer as a component with its screen, subject and parts;
+    /// Home's stays in Home's style.
+    func testDetailSectionsCarryScreenAndSubject() {
+        let header = LayoutSection("header", show: ["time", "tags"], title: "Set", limit: 2)
+        let item = ComponentCatalogue.component(header, subject: EntityRef(kind: .schedule, id: 101), screen: .itemDetail)
+        XCTAssertEqual(item.type, "header")
+        XCTAssertEqual(item.screen, .itemDetail)
+        XCTAssertEqual(item.subject, EntityRef(kind: .schedule, id: 101))
+        XCTAssertEqual(item.title, "Set")
+        XCTAssertEqual(item.limit, 2)
+        XCTAssertTrue(item.shows("time") && item.shows("tags") && !item.shows("status"))
+        XCTAssertEqual(ComponentCatalogue.component(LayoutSection("about"), subject: EntityRef(kind: .location, id: 6), screen: .placeDetail).screen, .placeDetail)
+        XCTAssertEqual(ComponentCatalogue.component(LayoutSection("faq"), screen: .eventInfo).screen, .eventInfo)
+        XCTAssertEqual(ComponentCatalogue.component(LayoutSection("website"), screen: .optionsEvent).screen, .optionsEvent)
+        // Home (and no screen) is Home's style: the same component a chat answer decodes to.
+        XCTAssertNil(ComponentCatalogue.component(LayoutSection("faq"), screen: .home).screen)
+        XCTAssertEqual(ComponentCatalogue.component(LayoutSection("faq", limit: 3), screen: .home),
+                       ComponentCatalogue.decode(JSONValue.parse(#"{"type":"faq","limit":3}"#)!.objectValue!))
+    }
+
+    /// The place detail's dividers (`DetailColumns.dividerBefore`, moved out of LocationsView).
+    func testPlaceDetailDividers() {
+        func divider(_ type: String, after previous: String?) -> Bool {
+            DetailColumns.dividerBefore(LayoutSection(type), previous: previous.map { LayoutSection($0) })
+        }
+        XCTAssertFalse(divider("about", after: nil))
+        XCTAssertTrue(divider("about", after: "header"))
+        XCTAssertTrue(divider("at_this_location", after: "links"))
+        XCTAssertTrue(divider("now_next", after: "directions"))
+        XCTAssertTrue(divider("hours", after: "walk_map"))
+        XCTAssertFalse(divider("hours", after: "about"))
+        XCTAssertFalse(divider("menu", after: "hours"))
+        XCTAssertFalse(divider("directions", after: "walk_map"))
+    }
+
     func testBlockJSONCarriesScreenComponents() {
         // A screen component in a chat answer is a block; unknown types are dropped.
         guard case .ok(.component(let c)) = BlockJSON.decode(JSONValue.parse(#"{"type":"performers","ids":["s101"]}"#)) else {

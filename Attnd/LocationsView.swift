@@ -136,25 +136,30 @@ struct LocationsView: View {
                 selection: $selectedCategory,
                 heartedOnly: $heartedOnly
             )
+            // graph: reads categories, locations[].category
+            .storyElement("locations.categories")
             .listRowInsets(EdgeInsets())
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
             // API-027: the organizer's featured places first.
             let featured = (appState.placesTabLayout?.featured ?? []).compactMap { id in locations.first { $0.id == id } }
+            let groups = style == .grouped ? LocationGrouping.byCategory(locations, categoryOrder: appState.categories) : []
+            // The top row (screenshot mode reports its frame as `locations.row`).
+            let top = (!featured.isEmpty && searchText.isEmpty ? featured.first : groups.first?.locations.first ?? locations.first)?.id
             if !featured.isEmpty, searchText.isEmpty {
                 Section(appState.placesTabLayout?.featuredTitle ?? "Featured") {
-                    rows(featured, now: now)
+                    rows(featured, now: now, top: top)
                 }
             }
             switch style {
             case .grouped:
-                ForEach(LocationGrouping.byCategory(locations, categoryOrder: appState.categories)) { section in
+                ForEach(groups) { section in
                     Section(section.title) {
-                        rows(section.locations, now: now)
+                        rows(section.locations, now: now, top: top)
                     }
                 }
             case .list, .cards:
-                rows(locations, now: now)
+                rows(locations, now: now, top: top)
             }
         }
         .modifier(LocationsListStyle(isCards: style == .cards))
@@ -178,7 +183,7 @@ struct LocationsView: View {
     }
 
     @ViewBuilder
-    private func rows(_ locations: [Location], now: Date) -> some View {
+    private func rows(_ locations: [Location], now: Date, top: Int?) -> some View {
         let isCards = style == .cards
         ForEach(locations) { location in
             let events = PlaceEvents.make(locationId: location.id, schedule: appState.schedule, now: now)
@@ -200,6 +205,9 @@ struct LocationsView: View {
                         .padding(.leading, !isCards && display.showLocationImages ? 76 : 0)
                     }
                 }
+                // graph: reads locations[].name, locations[].category, locations[].image_url, schedule[].location_id
+                // graph: navigates location
+                .storyElement("locations.row", when: location.id == top)
             }
             .listRowSeparator(isCards || isExpanded ? .hidden : .automatic)
             .locationPeek(location, now: now) { selection = location }
@@ -797,6 +805,8 @@ struct LocationDetailView: View {
                         .overlay(alignment: .bottomTrailing) {
                             PhotoCreditLine(credit: location.imageCredit, attributionURL: location.imageAttributionUrl)
                         }
+                        // graph: reads locations[].image_url, locations[].image_credit, locations[].image_attribution_url
+                        .storyElement("location.image")
                 }
 
                 if let columns {
@@ -828,62 +838,35 @@ struct LocationDetailView: View {
     private func sectionColumn(_ sections: [LayoutSection], now: Date) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(Array(sections.enumerated()), id: \.element.type) { index, section in
-                if Self.dividerBefore(section, previous: index > 0 ? sections[index - 1] : nil) {
+                if DetailColumns.dividerBefore(section, previous: index > 0 ? sections[index - 1] : nil) {
                     Divider()
                 }
                 self.section(section, now: now)
+                    .storyElement("location.\(section.type)")
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
-    /// The place's context parts (hours, good to know, menu, links) are one group: a divider
-    /// before the group, before About and before the schedule, as on the fixed screen.
-    private static let contextGroup: Set<String> = ["hours", "good_to_know", "menu", "links"]
-
-    private static func dividerBefore(_ section: LayoutSection, previous: LayoutSection?) -> Bool {
-        guard let previous else { return false }
-        switch section.type {
-        case "about", "at_this_location", "now_next": return true
-        default:
-            return contextGroup.contains(section.type) && !contextGroup.contains(previous.type) && previous.type != "about"
-        }
-    }
-
-    @ViewBuilder
+    /// One section, drawn by the one renderer (`ScreenComponentView`'s place-detail branches).
     private func section(_ section: LayoutSection, now: Date) -> some View {
-        switch section.type {
-        case "header": header(section, now: now)
-        case "walk_map": walkMap
-        case "directions":
-            if location.coordinate != nil { directionsButton }
-        // "ask_about": removed Nov 21, 2026 (no Ask About This); older layouts draw nothing.
-        case "about":
-            if let title = section.title {
-                Text(title).font(.title3.bold())
-            }
-            // The description and API-018's about, once (`AboutText`).
-            let about = AboutText.merged(description: location.description, about: location.context?.about)
-            if !about.isEmpty {
-                Text(about).font(.body)
-            }
-        case "hours":
-            if let hours = location.context?.hours, !hours.isEmpty { PlaceHoursLine(hours: hours) }
-        case "good_to_know":
-            if let context = location.context { PlaceFactsLines(context: context) }
-        case "menu":
-            if let menu = location.context?.menu, !menu.isEmpty { MenuList(menu: menu, title: section.title) }
-        case "links":
-            PlaceLinks(links: location.context?.links ?? [], website: location.website)
-        case "now_next":
-            NowNextStrip(locationId: location.id)
-        case "at_this_location": atThisLocation(section, now: now)
-        default:
-            EmptyView()
-        }
+        ScreenComponentView(
+            component: ComponentCatalogue.component(section, subject: EntityRef(kind: .location, id: location.id), screen: .placeDetail),
+            now: now,
+            open: { appState.open($0) },
+            subject: .place(location)
+        )
     }
+}
 
-    private func header(_ section: LayoutSection, now: Date) -> some View {
+/// The place detail's header (the renderer's `header` on the place detail; its image sits above the
+/// columns): name, category, tags, address, distance, now / next.
+struct PlaceDetailHeader: View {
+    let location: Location
+    let section: Component
+    let now: Date
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(location.name).font(.title2.bold())
 
@@ -915,12 +898,17 @@ struct LocationDetailView: View {
             }
         }
     }
+}
 
-    /// Within walking range: a small map with the walk (route or dashed estimate), the user and
-    /// the pin, plus Directions. Farther away, without a position or in screenshot mode: the big
-    /// button.
-    @ViewBuilder
-    private var walkMap: some View {
+/// Within walking range: a small map with the walk (route or dashed estimate), the user and
+/// the pin, plus Directions. Farther away, without a position or in screenshot mode: the big
+/// button.
+struct PlaceWalkSection: View {
+    let location: Location
+
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
         if let destination = location.coordinate {
             if let user = appState.userLocation.location,
                PlaceWalkMap.shows(
@@ -929,12 +917,18 @@ struct LocationDetailView: View {
                ) {
                 PlaceWalkMapCard(location: location, user: user, destination: destination)
             } else {
-                directionsButton
+                PlaceDirectionsButton(location: location)
             }
         }
     }
+}
 
-    private var directionsButton: some View {
+/// "Get Walking Directions" (Apple Maps, walking): the renderer's `directions`, and the walk map's
+/// fallback.
+struct PlaceDirectionsButton: View {
+    let location: Location
+
+    var body: some View {
         Button {
             WalkingDirections.open(to: location)
         } label: {
@@ -945,9 +939,17 @@ struct LocationDetailView: View {
         .onTintForeground()
         .controlSize(.large)
     }
+}
 
-    @ViewBuilder
-    private func atThisLocation(_ section: LayoutSection, now: Date) -> some View {
+/// What's on at the place (the renderer's `at_this_location`), with relative times in the event's zone.
+struct PlaceAtThisLocation: View {
+    let location: Location
+    let section: Component
+    let now: Date
+
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
         let items = appState.scheduleItems(at: location.id)
         if !items.isEmpty {
             Text(section.title ?? "At This Location")

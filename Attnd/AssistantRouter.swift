@@ -20,7 +20,8 @@
 // 17. "unlike <x>" / "like | heart | love | save <x>".  18. toggles → a `confirm` block.
 // 19. "share (my) plan" / "share <item>".  20. "why isn't <item> (in my plan)" → `why_not`.
 // 21. "what s next" / "next … plan" → the next planned item.  22. "my plan", walking, recap.
-// 23. the liked list.  24. "show | open … map | flyer | …" → `open`.  25. "near me" … → places.
+// 23. the liked list.  24. "show | open … map | flyer | …" → `open` (no Map tab: "This event has no
+//     map.").  25. "near me" … → places (no place with a coordinate, API-034: "This event has no map.").
 // 26. a plan request → `plan_make`.  27. only time words → `timeline`.
 // 28. a question → results for its keywords + a note.  29. otherwise a search; nothing → NO_MATCH.
 // Plan commands without a plan → NO_PLAN. Every turn's blocks go through `BlockValidator`.
@@ -95,6 +96,8 @@ enum AssistantRouter {
     static let askUnavailable = "Ask needs on-device AI, which isn't available on this phone. Here's what matches."
     static let noMatchText = "Nothing matches that. Try one of these:"
     static let noPlanText = "You don't have a plan yet."
+    /// API-034: "near me" or "show the map" in a schedule-only event (the same words as Android's).
+    static let noMapText = "This event has no map."
     private static let filler: Set<String> = ["the", "a", "an", "thing", "one", "that", "this", "it", "please"]
     private static let minBasePerToken = 3.0
     private static let questionWords: Set<String> = ["what", "when", "where", "who", "which", "how", "is", "are", "does", "do", "can", "will", "whats"]
@@ -198,6 +201,7 @@ enum AssistantRouter {
 
         if let m = Rx.find(#"^(?:show|open|go to|take me to|see)\s+(?:me\s+)?(?:the\s+|my\s+)?(map|flyer|schedule|locations|updates|options|settings|tour)$"#, cmd) {
             let screen = m[1] == "settings" ? "options" : m[1]
+            if screen == "map" && !ctx.bundle.showsMapTab { return done(.open, [.text(noMapText)], ctx) }
             return done(.open, [.text("Opening \(screen == "options" ? "Options" : "the \(screen)").")], ctx, actions: [.open(screen)])
         }
 
@@ -292,7 +296,7 @@ enum AssistantRouter {
         }
         if let m = Rx.find(#"^(?:show|see|put|find)\s+(.+?)\s+on\s+(?:the\s+)?map$"#, cmd) {
             return withScheduleEntity(m[1], kinds, ctx) { refs in
-                guard let place = placeOf(refs[0], ctx) else {
+                guard let place = placeOf(refs[0], ctx), ctx.bundle.location(place)?.coordinate != nil else {
                     return done(.open, [.text("\(name(refs[0], ctx)) has no place on the map.")], ctx)
                 }
                 return done(.open, [.text("Showing \(ctx.bundle.location(place)?.name ?? "it") on the map.")], ctx,
@@ -929,7 +933,7 @@ enum AssistantRouter {
             if ctx.canPlan && ctx.plan == nil {
                 list.append(AssistantChip(label: "Make a plan for this", action: .planMake(input.trimmingCharacters(in: .whitespacesAndNewlines))))
             }
-            list.append(AssistantChip(label: "Show the map", action: .open("map")))
+            if ctx.bundle.showsMapTab { list.append(AssistantChip(label: "Show the map", action: .open("map"))) }
             blocks = [.timeline(ids: items, title: title), chips(list)]
         }
         return done(.whatsOn, blocks, ctx)
@@ -942,6 +946,18 @@ enum AssistantRouter {
         let query = (keywords == rest && AssistantSearch.words(keywords).allSatisfy { AssistantSearch.stopWords.contains($0) } ? "" : keywords)
             .trimmingCharacters(in: .whitespaces)
         let bundle = ctx.bundle
+        // No place on the map (a schedule-only event, API-034): nothing to measure from.
+        if !bundle.locations.contains(where: { $0.coordinate != nil }) {
+            let places = query.isEmpty ? [] : AssistantSearch.search(bundle, query, now: ctx.now).filter { $0.kind == .location }.map(\.id)
+            guard !places.isEmpty else { return done(.nearMe, [.text(noMapText), .chips(suggestionChips(ctx))], ctx) }
+            let refs = places.map { EntityRef(kind: .location, id: $0) }
+            var blocks: [AssistantBlock] = [.text(noMapText)]
+            if refs.count == 1 { blocks.append(BlockValidator.card(refs[0])) }
+            else if refs.count <= BlockValidator.maxCarousel { blocks.append(.carousel(ids: refs, title: "Places")) }
+            else { blocks.append(.list(ids: refs, title: "Places")) }
+            blocks.append(chips(entityChips(refs[0], ctx)))
+            return done(.nearMe, blocks, ctx)
+        }
         let places: [Int]
         if query.isEmpty {
             places = bundle.locations.filter { $0.coordinate != nil }
@@ -1569,7 +1585,9 @@ extension AssistantRouter {
         let place = ref.kind == .location ? ref.id : ctx.bundle.scheduleItem(ref.id)?.locationId
         guard let place, let loc = ctx.bundle.location(place) else { return nil }
         var blocks: [AssistantBlock] = []
-        if let user = ctx.user, let point = loc.coordinate {
+        if loc.coordinate == nil {
+            blocks.append(.text("\(loc.name) has no map location."))
+        } else if let user = ctx.user, let point = loc.coordinate {
             let meters = Planner.distance(user, point)
             let minutes = max(1, Int((meters * 1.2 / 1.3 / 60).rounded(.up)))
             blocks.append(.text("\(loc.name) is about \(minutes) min on foot."))

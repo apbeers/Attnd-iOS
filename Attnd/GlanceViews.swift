@@ -3,8 +3,8 @@
 //
 // The runtime side of the glance features (the rules are in Glance.swift):
 //   - UserLocationTracker: the user's position and compass heading, only while a screen that
-//     shows distances / arrows is visible (`usesUserLocation(heading:)`) and the scene is
-//     active. It never asks for permission itself: distances appear once the user has allowed
+//     shows distances / arrows is visible (`usesUserLocation(heading:)`), the scene is
+//     active and the event has a map (API-034). It never asks for permission itself: distances appear once the user has allowed
 //     location (Launch screen, the map's location button).
 //   - WalkingRouteProvider: walking routes for the map card (MKDirections, .walking), cached
 //     per location until the user moves more than 50 m.
@@ -77,8 +77,8 @@ final class UserLocationTracker {
     }
 
     private func update() {
-        // Screenshot mode never shows the user's position.
-        let wanted = sceneActive && !users.isEmpty && !ScreenshotMode.isActive
+        // Screenshot mode never shows the user's position (except the story's walk).
+        let wanted = sceneActive && !users.isEmpty && ScreenshotMode.allowsPosition
         if wanted, manager == nil { makeManager() }
         guard let manager else { return }
         let runLocation = wanted && isAuthorized
@@ -230,7 +230,8 @@ private final class TrackerDelegate: NSObject, CLLocationManagerDelegate {
 
 extension View {
     /// Tracks the user's position (and the compass heading when `heading`) while this view is
-    /// visible and `active`. Nothing runs without location permission or in the background.
+    /// visible and `active`. Nothing runs without location permission, in the background, or in
+    /// an event without a map (API-034: `AppState.hasMap`, no distances to show).
     func usesUserLocation(heading: Bool, active: Bool = true) -> some View {
         modifier(UserLocationUsage(heading: heading, active: active))
     }
@@ -256,10 +257,11 @@ private struct UserLocationUsage: ViewModifier {
             }
             .onChange(of: active) { apply() }
             .onChange(of: heading) { apply() }
+            .onChange(of: appState.hasMap) { apply() }
     }
 
     private func apply() {
-        if isVisible, active {
+        if isVisible, active, appState.hasMap {
             appState.userLocation.begin(id, heading: heading)
         } else {
             appState.userLocation.end(id)

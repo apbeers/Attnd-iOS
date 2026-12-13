@@ -1,0 +1,37 @@
+# Architecture check (Linux, ~10 s): scripts/arch/check.py with docs/arch.toml's rules (how it works:
+# attnd-web docs/system/architecture-checks.md). Its own workflow, not a job in ios.yml, so that a push touching
+# only docs/arch.toml or docs/** runs it without starting a Mac archive (ios.yml ignores docs/** and on develop
+# archives every push it runs on). Warnings only annotate and fill the step summary; only rules set to severity
+# "error" fail it. The full report is the arch-report artifact (14 days).
+name: Architecture check
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: arch-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  arch:
+    name: Architecture check
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Architecture check
+        run: python3 scripts/arch/check.py --json arch-report.json
+      - name: Upload the architecture report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: arch-report
+          path: arch-report.json
+          retention-days: 14
+          if-no-files-found: warn

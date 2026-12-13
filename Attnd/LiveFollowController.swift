@@ -63,8 +63,6 @@ final class LiveFollowController {
 
     static let shared = LiveFollowController()
 
-    private static let scheduledStartsDefaults = "pref.liveActivity.scheduledStarts"
-
     private weak var appState: AppState?
 
     /// Activities whose push token and state we observe.
@@ -171,9 +169,12 @@ final class LiveFollowController {
     /// event and the screenshot's in-memory My schedule, followed "now" (no 3 h lead), without an
     /// urgent block or the event's theme (screenshots use the brand colours). nil when there is
     /// nothing to follow.
-    func screenshotContent(now: Date = .now) async -> LiveActivityViewContext? {
+    /// `summary` (the story's `wrap`): the day picked half an hour earlier (Android `LiveFollow.endedToday`), its
+    /// state now: the end-of-day summary, "That's a wrap for today".
+    func screenshotContent(now: Date = .now, summary: Bool = false) async -> LiveActivityViewContext? {
         guard ScreenshotMode.isActive, let appState, let bundle = appState.currentBundle else { return nil }
         let event = bundle.event
+        let dayAt = summary ? now.addingTimeInterval(-30 * 60) : now
         let inputs = LiveFollowInputs(
             bundle: bundle,
             personal: appState.personal,
@@ -181,13 +182,13 @@ final class LiveFollowController {
             plan: appState.planner.plan,
             hasPlan: appState.planner.hasPlan,
             user: nil,
-            forcedDayStart: EventTimeFormat.calendar(in: event.timeZone).startOfDay(for: now),
+            forcedDayStart: EventTimeFormat.calendar(in: event.timeZone).startOfDay(for: dayAt),
             enabled: true,
-            now: now
+            now: dayAt
         )
         let computed = await inputs.compute()
         guard let day = computed.day else { return nil }
-        var state = computed.stateNow ?? inputs.state(at: now, for: day)
+        var state = summary ? inputs.state(at: now, for: day) : (computed.stateNow ?? inputs.state(at: now, for: day))
         state.urgent = nil
         let attributes = EventActivityAttributes(
             eventId: event.id,
@@ -386,6 +387,15 @@ final class LiveFollowController {
         activity.attributes.theme != theme || activity.attributes.accentHex != accent
     }
 
+    /// The customer journey's probe (JourneyProbe.swift): what the running Live Activity shows, nil without one.
+    var journeySummary: JourneyProbe.LiveActivity? {
+        guard let activity = Activity<EventActivityAttributes>.activities.first(where: Self.isRunning) else { return nil }
+        let state = activity.content.state
+        return JourneyProbe.LiveActivity(now: state.current?.name, next: state.next?.name,
+                                         nextStart: state.next?.start.map(JourneyProbe.timestamp),
+                                         urgent: state.urgent?.title, pushToken: activity.pushToken != nil)
+    }
+
     private static func isRunning(_ activity: Activity<EventActivityAttributes>) -> Bool {
         switch activity.activityState {
         case .active, .stale, .pending: return true
@@ -568,21 +578,18 @@ final class LiveFollowController {
     // MARK: Scheduled starts (remembered so a changed start time replaces the pending one)
 
     private func scheduledStart(of activity: Activity<EventActivityAttributes>) -> Date? {
-        let starts = UserDefaults.standard.dictionary(forKey: Self.scheduledStartsDefaults) as? [String: Double]
-        return starts?[activity.id].map(Date.init(timeIntervalSince1970:))
+        Preferences.liveActivityScheduledStarts[activity.id].map(Date.init(timeIntervalSince1970:))
     }
 
     private func rememberScheduledStart(_ date: Date, of activity: Activity<EventActivityAttributes>) {
-        var starts = UserDefaults.standard.dictionary(forKey: Self.scheduledStartsDefaults) as? [String: Double] ?? [:]
-        starts[activity.id] = date.timeIntervalSince1970
-        UserDefaults.standard.set(starts, forKey: Self.scheduledStartsDefaults)
+        Preferences.liveActivityScheduledStarts[activity.id] = date.timeIntervalSince1970
     }
 
     private func forgetScheduledStart(of activity: Activity<EventActivityAttributes>) {
-        guard var starts = UserDefaults.standard.dictionary(forKey: Self.scheduledStartsDefaults) as? [String: Double],
-              starts[activity.id] != nil else { return }
+        var starts = Preferences.liveActivityScheduledStarts
+        guard starts[activity.id] != nil else { return }
         starts[activity.id] = nil
-        UserDefaults.standard.set(starts, forKey: Self.scheduledStartsDefaults)
+        Preferences.liveActivityScheduledStarts = starts
     }
 
     // MARK: - Buttons (LiveActivityIntents.swift; the system runs them in this process)
@@ -844,7 +851,9 @@ struct LiveFollowInputs: Sendable {
             ? plan.flatMap { LiveAssist.runningLate($0, bundle, now: date, user: user, skipped: personal.skippedItems) }
             : nil
         // API-027 buttons and stale text; the empty hint until something is in My schedule (batch 7).
+        // API-034: the Map button only for a place the Map tab can show.
+        let mapPlaces = bundle.showsMapTab ? Set(bundle.locations.filter { $0.coordinate != nil }.map(\.id)) : []
         return LiveActivityPlanner.decorate(content, day: day, settings: bundle.liveActivity,
-                                            hasMine: personal.hasHearts || hasPlan, late: late)
+                                            hasMine: personal.hasHearts || hasPlan, late: late, mapPlaces: mapPlaces)
     }
 }

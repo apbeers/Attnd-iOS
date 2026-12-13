@@ -1,9 +1,10 @@
 ---
 kind: reference
 summary: Index of the iOS docs and how they relate to attnd-web's shared docs.
-read-when: adding, moving or splitting a doc, or changing scripts/docs/check.py
+read-when: adding, moving or splitting a doc, or changing scripts/docs/check.py or scripts/arch/check.py
 owns:
   - "scripts/docs/**"
+  - "scripts/arch/**"
 shared:
   - README.md
   - system/overview.md
@@ -17,7 +18,9 @@ docs here link to them and say what iOS does differently.
 
 The same rules as attnd-web's docs apply (`../Attnd-Web/docs/README.md` → Keeping docs true): front matter with
 `owns`, present tense, decisions in [`decisions.md`](decisions.md), checked by `scripts/docs/check.py` (a copy of
-attnd-web's; attnd-web's tests fail when the copies differ). `docs/files.md` must name every Swift file in `Attnd/`.
+attnd-web's; attnd-web's tests fail when the copies differ). `scripts/arch/check.py` is attnd-web's architecture
+check engine, also an identical copy; this repo's rules are in `docs/arch.toml` (none yet;
+`../Attnd-Web/docs/system/architecture-checks.md`). `docs/files.md` must name every Swift file in `Attnd/`.
 
 ## Index
 

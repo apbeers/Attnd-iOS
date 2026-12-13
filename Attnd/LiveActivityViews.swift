@@ -74,7 +74,7 @@ enum ActivityStyle {
     static func shortClock(_ date: Date, _ attributes: EventActivityAttributes) -> String {
         var style = Date.FormatStyle.dateTime.hour(.defaultDigits(amPM: .omitted)).minute()
         style.timeZone = TimeZone(identifier: attributes.timeZoneIdentifier) ?? .current
-        return date.formatted(style)
+        return ClockText.unpadded(date.formatted(style), locale: .current)
     }
 
     /// The whole activity opens Updates at the urgent announcement, else Now, else Next, else

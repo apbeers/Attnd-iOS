@@ -9,9 +9,26 @@ App Store Connect automation for CI (App Store Connect API, no fastlane).
         Wait for processing, point the App Store version at this build and set release notes;
         with --submit also submit it for App Review (released automatically after approval).
 
-    asc.py submit
+    asc.py submit [--build 57] [--phased]
         Submit the editable App Store version (with the build already attached to it) for App Review;
         released automatically after approval. For a version a release run prepared without --submit.
+        --build refuses unless that exact build is the attached one (the weekly maintenance run submits only the
+        build it proved); --phased releases it over Apple's 7-day phased release; without it the version goes to
+        everyone at once (a phased release an earlier submit set on it is removed: the hotfix path).
+
+    asc.py status
+        Read only: the newest App Store versions with their state, attached build and phased release.
+
+    asc.py phased --state PAUSED|ACTIVE|COMPLETE
+        Pause, resume or complete the phased release of the version on sale (the run pauses it on a crash spike;
+        COMPLETE releases it to everyone at once).
+
+    asc.py vitals [--version 2.0.57] [--days 3] [--request-reports]
+        Read only: crashes per 1,000 sessions of the version on sale (or --version) against the version before it,
+        from the Analytics Reports API (daily "App Crashes" and "App Sessions" reports, opted-in devices, 1-2 days
+        late). Exit 3 on a spike (see VITALS_*); no data yet (no report request, too few sessions) is a clean exit 0.
+        --request-reports creates the app's ONGOING analytics report request when there is none (one-time setup,
+        Admin key; Apple's first reports follow 1-2 days later).
 
     asc.py metadata [--store store] [--locale en-US] [--version 2.0] [--dry-run]
         Validate the listing text in store/<locale>/ and set it on the editable App Store version:
@@ -191,7 +208,8 @@ def release(args, app):
 
 
 def submit(args, app):
-    """Submit the editable version as it is (its attached build, listing and review notes)."""
+    """Submit the editable version as it is (its attached build, listing and review notes); with --build only when
+    that build is the attached one; with --phased over a phased release."""
     versions = must('GET', f'/v1/apps/{app}/appStoreVersions',
                     {'filter[platform]': 'IOS', 'filter[appVersionState]': EDITABLE_STATES})['data']
     if not versions:
@@ -201,7 +219,212 @@ def submit(args, app):
     build = must('GET', f'/v1/appStoreVersions/{version_id}/build')['data']
     if not build:
         sys.exit(f'App Store version {label} has no build attached yet; run the release first.')
-    submit_version(app, version_id, f'{label} (build {build["attributes"].get("version")})')
+    attached = str(build['attributes'].get('version'))
+    if args.build and attached != str(args.build):
+        sys.exit(f'App Store version {label} has build {attached} attached, not {args.build}: nothing submitted '
+                 '(submit only the build that was proven).')
+    if args.phased:
+        ensure_phased(version_id)
+    else:
+        drop_phased(version_id)
+    submit_version(app, version_id, f'{label} (build {attached})')
+
+
+def phased_release(version_id):
+    """The version's phased release ({id, state}) or None."""
+    status, data = call('GET', f'/v1/appStoreVersions/{version_id}/appStoreVersionPhasedRelease')
+    row = data.get('data') if status < 300 else None
+    return {'id': row['id'], 'state': row['attributes'].get('phasedReleaseState')} if row else None
+
+
+def ensure_phased(version_id):
+    """Release the version over Apple's 7-day phased release (1, 2, 5, 10, 20, 50, 100 %) once approved."""
+    if phased_release(version_id):
+        print('Phased release already set on this version.')
+        return
+    must('POST', '/v1/appStoreVersionPhasedReleases', body={'data': {
+        'type': 'appStoreVersionPhasedReleases', 'attributes': {'phasedReleaseState': 'INACTIVE'},
+        'relationships': {'appStoreVersion': {'data': {'type': 'appStoreVersions', 'id': version_id}}}}})
+    print('Phased release set: it starts when the version is released after approval.')
+
+
+def drop_phased(version_id):
+    """Release the version to everyone once approved: remove a phased release an earlier submit set on it (a hotfix
+    after a paused rollout goes out at once)."""
+    row = phased_release(version_id)
+    if not row:
+        return
+    if row['state'] != 'INACTIVE':
+        print(f'::warning::The version has a {row["state"]} phased release; left as it is.')
+        return
+    must('DELETE', f'/v1/appStoreVersionPhasedReleases/{row["id"]}')
+    print('Phased release removed: the version goes to everyone once approved.')
+
+
+def status_report(args, app):
+    """Read only: the newest versions with their state, attached build and phased release."""
+    versions = must('GET', f'/v1/apps/{app}/appStoreVersions', {'filter[platform]': 'IOS', 'limit': 4})['data']
+    for v in versions:
+        build = must('GET', f'/v1/appStoreVersions/{v["id"]}/build')['data']
+        phased = phased_release(v['id'])
+        print(f'{v["attributes"]["versionString"]:>10}  {v["attributes"]["appVersionState"]:<28} '
+              f'build {build["attributes"].get("version") if build else "-":<6} '
+              f'phased {phased["state"] if phased else "-"}')
+
+
+def phased(args, app):
+    """Pause, resume or complete the phased release of the version on sale."""
+    if args.state not in ('PAUSED', 'ACTIVE', 'COMPLETE'):
+        sys.exit('phased needs --state PAUSED, ACTIVE or COMPLETE')
+    versions = must('GET', f'/v1/apps/{app}/appStoreVersions',
+                    {'filter[platform]': 'IOS', 'filter[appVersionState]': 'READY_FOR_DISTRIBUTION',
+                     'limit': 1})['data']
+    if not versions:
+        sys.exit('No version on sale.')
+    release_row = phased_release(versions[0]['id'])
+    if not release_row:
+        sys.exit(f'{versions[0]["attributes"]["versionString"]} has no phased release.')
+    if release_row['state'] == args.state:
+        print(f'{versions[0]["attributes"]["versionString"]}: phased release is already {args.state}')
+        return
+    if release_row['state'] == 'COMPLETE':
+        sys.exit(f'{versions[0]["attributes"]["versionString"]}: the phased release is COMPLETE (everyone has it): '
+                 'nothing to pause; ship a fixed build (docs/ci.md, Hotfix after a paused rollout).')
+    must('PATCH', f'/v1/appStoreVersionPhasedReleases/{release_row["id"]}', body={'data': {
+        'type': 'appStoreVersionPhasedReleases', 'id': release_row['id'],
+        'attributes': {'phasedReleaseState': args.state}}})
+    print(f'{versions[0]["attributes"]["versionString"]}: phased release {release_row["state"]} -> {args.state}')
+
+
+# --- Crash brake: vitals --------------------------------------------------------------------------
+
+# Crashes per 1,000 sessions (Analytics Reports "App Crashes" / "App Sessions", opted-in devices). A spike: the new
+# version at more than VITALS_FACTOR x the previous version's rate and above VITALS_FLOOR, or above VITALS_BAD
+# whatever the previous version did. Fewer than VITALS_MIN_SESSIONS sessions of the new version in the window (or
+# fewer than VITALS_MIN_CRASHES crashes for a relative spike) is not enough data: no spike.
+VITALS_FACTOR = 2.0
+VITALS_FLOOR = 2.0       # per 1,000 sessions (0.2 % of sessions crash)
+VITALS_BAD = 10.0        # per 1,000 sessions (1 %), the absolute ceiling
+VITALS_MIN_SESSIONS = 500
+VITALS_MIN_CRASHES = 5
+
+
+def pages(path, params=None):
+    """Every row of a paged list endpoint."""
+    data = must('GET', path, params)
+    rows = list(data.get('data') or [])
+    while (data.get('links') or {}).get('next'):
+        data = must('GET', data['links']['next'][len(API):])
+        rows.extend(data.get('data') or [])
+    return rows
+
+
+def report_rows(report_id, keep=8):
+    """{date: [row dicts]} from the newest `keep` DAILY instances of a report; a newer instance replaces an older
+    one's rows for the same Date (Apple: Data Completeness and Corrections)."""
+    import csv
+    import gzip
+    import io
+    instances = pages(f'/v1/analyticsReports/{report_id}/instances', {'filter[granularity]': 'DAILY', 'limit': 200})
+    instances.sort(key=lambda i: i['attributes'].get('processingDate') or '')
+    by_date = {}
+    for instance in instances[-keep:]:
+        fresh = {}
+        for segment in pages(f'/v1/analyticsReportInstances/{instance["id"]}/segments'):
+            with urllib.request.urlopen(segment['attributes']['url'], timeout=120) as resp:  # presigned, no auth
+                raw = resp.read()
+            text = (gzip.decompress(raw) if raw[:2] == b'\x1f\x8b' else raw).decode('utf-8-sig')
+            first = text.split('\n', 1)[0]
+            reader = csv.DictReader(io.StringIO(text), delimiter='\t' if '\t' in first else ',')
+            for row in reader:
+                row = {(k or '').strip().casefold(): (v or '').strip() for k, v in row.items()}
+                fresh.setdefault(row.get('date', ''), []).append(row)
+        by_date.update(fresh)
+    return by_date
+
+
+def version_key(text):
+    return tuple(int(p) if p.isdigit() else 0 for p in text.split(' ')[0].split('.'))
+
+
+def vitals_verdict(target, previous, factor=VITALS_FACTOR, floor=VITALS_FLOOR, bad=VITALS_BAD,
+                   min_sessions=VITALS_MIN_SESSIONS, min_crashes=VITALS_MIN_CRASHES):
+    """('spike' | 'ok' | 'no-data', message) from (sessions, crashes) of the new and the previous version."""
+    sessions, crashes = target
+    if sessions < min_sessions:
+        return 'no-data', f'{sessions} sessions of the new version (needs {min_sessions}): not enough data yet'
+    rate = 1000 * crashes / sessions
+    if rate > bad:
+        return 'spike', f'{rate:.2f} crashes per 1,000 sessions, above the {bad:g} ceiling'
+    base_sessions, base_crashes = previous
+    if base_sessions < min_sessions:
+        return 'ok', f'{rate:.2f} crashes per 1,000 sessions; no previous version to compare with'
+    base = 1000 * base_crashes / base_sessions
+    if crashes >= min_crashes and rate > floor and rate > factor * base:
+        return 'spike', (f'{rate:.2f} crashes per 1,000 sessions, over {factor:g}x the previous version ({base:.2f}) '
+                         f'and above {floor:g}')
+    return 'ok', f'{rate:.2f} crashes per 1,000 sessions (previous version {base:.2f})'
+
+
+def vitals(args, app):
+    """Crash brake input: the new version's crash rate against the version before it. Exit 3 on a spike."""
+    def done(state, message):
+        print(f'VITALS {state}: {message}')
+        if state == 'spike':
+            if os.environ.get('GITHUB_ACTIONS'):
+                print(f'::error title=App Store vitals::{message}')
+            sys.exit(3)
+
+    target = args.version
+    if not target:
+        on_sale = must('GET', f'/v1/apps/{app}/appStoreVersions', {
+            'filter[platform]': 'IOS', 'filter[appVersionState]': 'READY_FOR_DISTRIBUTION',
+            'limit': 1})['data']
+        if not on_sale:
+            return done('no-data', 'no version on sale')
+        target = on_sale[0]['attributes']['versionString']
+        row = phased_release(on_sale[0]['id'])
+        print(f'Version on sale: {target}, phased release {row["state"] if row else "-"}')
+
+    requests = [r for r in pages(f'/v1/apps/{app}/analyticsReportRequests')
+                if r['attributes'].get('accessType') == 'ONGOING']
+    live = [r for r in requests if not r['attributes'].get('stoppedDueToInactivity')]
+    if not live:
+        if args.request_reports:
+            must('POST', '/v1/analyticsReportRequests', body={'data': {
+                'type': 'analyticsReportRequests', 'attributes': {'accessType': 'ONGOING'},
+                'relationships': {'app': {'data': {'type': 'apps', 'id': app}}}}})
+            return done('no-data', 'ONGOING analytics report request created; Apple delivers the first reports '
+                                   'in 1-2 days')
+        stopped = ' (the earlier one stopped for inactivity)' if requests else ''
+        return done('no-data', f'no ONGOING analytics report request{stopped}: dispatch vitals once with '
+                               'request_reports on')
+
+    reports = pages(f'/v1/analyticsReportRequests/{live[0]["id"]}/reports', {'limit': 200})
+    names = {r['attributes'].get('name', ''): r['id'] for r in reports}
+    crash_id = names.get('App Crashes')
+    session_id = names.get('App Sessions Standard') or names.get('App Sessions')
+    if not (crash_id and session_id):
+        return done('no-data', f'the App Crashes / App Sessions reports are not generated yet ({len(names)} reports)')
+    sessions_by_date = report_rows(session_id)
+    crashes_by_date = report_rows(crash_id)
+    dates = sorted(d for d in sessions_by_date if d)[-args.days:]
+    if not dates:
+        return done('no-data', 'no daily session data yet')
+    totals = {}
+    for date in dates:
+        for row in sessions_by_date.get(date, []):
+            totals.setdefault(row.get('app version', '').split(' ')[0], [0, 0])[0] += int(row.get('sessions') or 0)
+        for row in crashes_by_date.get(date, []):
+            totals.setdefault(row.get('app version', '').split(' ')[0], [0, 0])[1] += int(row.get('crashes') or 0)
+    print(f'Crashes per 1,000 sessions, {dates[0]} to {dates[-1]} (opted-in devices):')
+    for version, (sessions, crashes) in sorted(totals.items(), key=lambda kv: version_key(kv[0]), reverse=True)[:6]:
+        rate = f'{1000 * crashes / sessions:.2f}' if sessions else '-'
+        print(f'  {version or "?":>10}: {rate:>6}  ({crashes} crashes / {sessions} sessions)')
+    older = [v for v in totals if v and version_key(v) < version_key(target)]
+    previous = max(older, key=version_key) if older else ''
+    state, message = vitals_verdict(tuple(totals.get(target, (0, 0))), tuple(totals.get(previous, (0, 0))))
+    done(state, f'{target} vs {previous or "none"}: {message}')
 
 
 # The App Clip card (default App Clip experience): a version that ships the App Clip can only be reviewed with
@@ -762,13 +985,19 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == 'check':
         return check()
     parser = argparse.ArgumentParser()
-    parser.add_argument('command', choices=['testflight', 'release', 'submit', 'metadata', 'screenshots', 'clip-experience'])
+    parser.add_argument('command', choices=['testflight', 'release', 'submit', 'metadata', 'screenshots', 'clip-experience',
+                                            'status', 'phased', 'vitals'])
+    parser.add_argument('--phased', action='store_true', help='submit: release over a phased release once approved')
+    parser.add_argument('--state', default='', help='phased: PAUSED, ACTIVE or COMPLETE')
     parser.add_argument('--submit', action='store_true',
                         help='release: also submit for App Review (default: prepare the version only)')
     parser.add_argument('--version', default='',
                         help='testflight/release: the build\'s version; metadata/screenshots: only used to '
                              'create a version when none is editable')
     parser.add_argument('--build', default='')
+    parser.add_argument('--days', type=int, default=3, help='vitals: the newest days of data to compare')
+    parser.add_argument('--request-reports', action='store_true',
+                        help='vitals: create the ONGOING analytics report request when there is none')
     parser.add_argument('--group', default='')
     parser.add_argument('--whats-new', default='')
     parser.add_argument('--store', default='store', help='metadata: folder with <locale>/*.txt')
@@ -787,7 +1016,7 @@ def main():
         args.plan = screenshot_plan(args.dir)  # validate sizes before touching anything
     app = app_id(os.environ.get('ASC_BUNDLE_ID', 'com.arcu.Attnd'))
     {'testflight': testflight, 'release': release, 'submit': submit, 'metadata': metadata, 'screenshots': screenshots,
-     'clip-experience': clip_experience}[args.command](args, app)
+     'clip-experience': clip_experience, 'status': status_report, 'phased': phased, 'vitals': vitals}[args.command](args, app)
 
 
 if __name__ == '__main__':

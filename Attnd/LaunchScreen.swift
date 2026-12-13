@@ -34,7 +34,8 @@ struct LaunchScreen: View {
     var body: some View {
         NavigationStack {
             List {
-                if let joinError {
+                // Ours, or the server's when it refused the join (API-025: an unpaid event's free limit).
+                if let joinError = joinError ?? appState.joinRefusal {
                     Section {
                         Label(joinError, systemImage: "exclamationmark.triangle")
                             .font(.footnote)
@@ -50,6 +51,9 @@ struct LaunchScreen: View {
                             } label: {
                                 EventRow(result: result)
                                     .contentShape(Rectangle())
+                                    // graph: reads nearby:results[].event.name, nearby:results[].event.start_time, nearby:results[].distance_miles
+                                    // graph: navigates home
+                                    .storyElement("launch.nearby", when: result.id == nearbyResults.first?.id)
                             }
                             .buttonStyle(.plain)
                         }
@@ -86,7 +90,7 @@ struct LaunchScreen: View {
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .onSubmit(of: .search) {
-                Task { await joinByCode(trimmedQuery) }
+                Task { await joinTyped() }
             }
             .refreshable { await loadNearby() }
             // Distance + compass arrow to each nearby event while the list shows any.
@@ -95,10 +99,13 @@ struct LaunchScreen: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { showScanner = true } label: {
                         Label("Scan QR Code", systemImage: "qrcode.viewfinder")
+                            // graph: reads lookup:event.event_code, lookup:event.name
+                            // graph: navigates home
+                            .storyElement("launch.scan")
                     }
                 }
                 ToolbarItem(placement: .pinnedTrailing) {
-                    Button { Task { await joinByCode(trimmedQuery) } } label: {
+                    Button { Task { await joinTyped() } } label: {
                         Label("Join", systemImage: "arrow.right.circle")
                     }
                     .disabled(trimmedQuery.isEmpty || isJoining)
@@ -150,6 +157,12 @@ struct LaunchScreen: View {
             AppLog.warning(.uiErrorShown, "Event not found", ["kind": .string(via == "qr" ? "scan" : "lookup")])
         }
         isJoining = false
+    }
+
+    /// The field: a code or an event's name, or a pasted join link (its code, and an API-026 preview token).
+    private func joinTyped() async {
+        await joinByCode(DeepLink.eventCode(fromTyped: trimmedQuery),
+                         previewToken: DeepLink.previewToken(fromScanned: trimmedQuery))
     }
 
     /// A join URL (https://attnd.app/join/CODE/) or a bare event code.

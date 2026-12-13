@@ -1,10 +1,41 @@
-# Submit for App Review (manual): submits the App Store version that the release run on main prepared
-# (build attached, listing text and What's New set) as it is. Released automatically after approval.
-# Linux only (nothing to build). Started by hand or by Claude when the owner asks; needs the file on main.
+# App Store review and release (manual): submits the App Store version that the release run on main prepared
+# (build attached, listing text and What's New set) as it is, released automatically after approval. Also reads the
+# state of the newest versions, checks the crash rate (vitals) and pauses / resumes / completes a phased release.
+# Linux only (nothing to build). Started by hand, by Claude when the owner asks, or by the weekly maintenance run
+# (attnd-web docs/ops/weekly-maintenance.md: store.ios_submit with the proven build and a phased release;
+# store.ios_brake = vitals with brake on, which pauses the phased release when vitals exits 3; a hotfix = submit with
+# phased off, or complete). Only submit / pause / resume / complete and vitals with brake (or request_reports) change
+# anything. Needs the file on main to be listed; a dispatch with ref=develop runs develop's copy.
 name: Submit for App Review
 
 on:
   workflow_dispatch:
+    inputs:
+      action:
+        description: 'submit (for App Review), status / vitals (read only unless brake), pause / resume / complete (the phased release; complete = release to everyone)'
+        type: choice
+        options: [submit, status, vitals, pause, resume, complete]
+        default: submit
+      build:
+        description: 'submit: the build number that must be the attached one (empty: whatever is attached)'
+        type: string
+        default: ''
+      phased:
+        description: 'submit: release over a 7-day phased release once approved (off: to everyone at once, the hotfix path)'
+        type: boolean
+        default: true
+      version:
+        description: 'vitals: the version to check (empty: the version on sale)'
+        type: string
+        default: ''
+      brake:
+        description: 'vitals: on a crash spike (exit 3) pause the phased release (the automatic brake)'
+        type: boolean
+        default: false
+      request_reports:
+        description: 'vitals: create the ONGOING Analytics Reports request when there is none (one-time setup)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,7 +45,7 @@ concurrency:
 
 jobs:
   submit:
-    name: Submit for App Review
+    name: App Store · ${{ inputs.action }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     environment: production
@@ -33,5 +64,34 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/asc"
           "$RUNNER_TEMP/asc/bin/pip" install --quiet --disable-pip-version-check "pyjwt[crypto]"
           echo "$RUNNER_TEMP/asc/bin" >> "$GITHUB_PATH"
+      - name: Versions (before)
+        run: python -P scripts/ci/asc.py status | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Submit the editable version
-        run: python scripts/ci/asc.py submit
+        if: inputs.action == 'submit'
+        env:
+          BUILD: ${{ inputs.build }}
+          PHASED: ${{ inputs.phased && '--phased' || '' }}
+        run: python -P scripts/ci/asc.py submit ${BUILD:+--build "$BUILD"} $PHASED
+      - name: Phased release
+        if: inputs.action == 'pause' || inputs.action == 'resume' || inputs.action == 'complete'
+        env:
+          STATE: ${{ inputs.action == 'pause' && 'PAUSED' || inputs.action == 'resume' && 'ACTIVE' || 'COMPLETE' }}
+        run: python -P scripts/ci/asc.py phased --state "$STATE"
+      - name: Crash rate (vitals) and the brake
+        if: inputs.action == 'vitals'
+        env:
+          VERSION: ${{ inputs.version }}
+          BRAKE: ${{ inputs.brake }}
+          REQUEST: ${{ inputs.request_reports && '--request-reports' || '' }}
+        run: |
+          set +e
+          python -P scripts/ci/asc.py vitals ${VERSION:+--version "$VERSION"} $REQUEST | tee vitals.txt
+          rc=${PIPESTATUS[0]}
+          set -e
+          grep '^VITALS' vitals.txt >> "$GITHUB_STEP_SUMMARY" || true
+          if [ "$rc" = 3 ] && [ "$BRAKE" = true ]; then
+            echo "Crash spike: pausing the phased release" | tee -a "$GITHUB_STEP_SUMMARY"
+            python -P scripts/ci/asc.py phased --state PAUSED | tee -a "$GITHUB_STEP_SUMMARY"
+            python -P scripts/ci/asc.py status | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$rc"

@@ -324,45 +324,18 @@ struct EventInfoView: View {
                 let sections = appState.screenSections(.eventInfo, now: .now) { bundle, state in
                     ScreenFacts.event(bundle, state)
                 }
+                // The one renderer draws each section (ScreenComponentView's event-info branches).
                 ForEach(sections, id: \.type) { section in
-                    EventInfoSection(section: section, event: event)
+                    ScreenComponentView(
+                        component: ComponentCatalogue.component(section, screen: .eventInfo),
+                        now: .now,
+                        open: { appState.open($0) },
+                        subject: .event(event)
+                    )
                 }
             }
         }
         .navigationTitle(appState.currentEvent?.name ?? "Event")
         .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-/// One section of the event's info (List sections).
-private struct EventInfoSection: View {
-    let section: LayoutSection
-    let event: Event
-
-    @Environment(AppState.self) private var appState
-
-    var body: some View {
-        let context = event.context ?? EventContext()
-        switch section.type {
-        case "header":
-            Section {
-                EventHeader(event: event, logoUrl: appState.logoUrl)
-                if section.shows("website"), let website = event.websiteUrl {
-                    EventWebsiteLink(url: website)
-                }
-            }
-        case "about":
-            ContextTextSection(title: section.title ?? "About", text: event.description)
-            // API-018: the organizer's notes for the assistant.
-            ContextTextSection(title: section.title ?? "Details", text: context.about)
-        case "faq": EventFAQSection(faq: context.faq, title: section.title, limit: section.limit)
-        case "amenities": EventAmenitiesSection(amenities: context.amenities, title: section.title)
-        case "getting_there": ContextTextSection(title: section.title ?? "Getting There", text: context.gettingThere)
-        case "accessibility": ContextTextSection(title: section.title ?? "Accessibility", text: context.accessibility)
-        case "policies": ContextTextSection(title: section.title ?? "Policies", text: context.policies)
-        case "weather_plan": ContextTextSection(title: section.title ?? "Weather Plan", text: context.weatherPlan)
-        case "links": ContextLinksSection(links: context.links, title: section.title)
-        default: EmptyView()
-        }
     }
 }

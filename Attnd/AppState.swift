@@ -104,6 +104,9 @@ final class AppState {
 
     private(set) var isLoading = false
     private(set) var loadError: String?
+    /// API-025: why the server refused the last join (an unpaid event's free limit), shown on the launch
+    /// screen; cleared by the next join.
+    private(set) var joinRefusal: String?
     /// Why the last refresh failed (nil after a success); drives the floating offline badge.
     private(set) var refreshProblem: RefreshProblem? {
         didSet {
@@ -294,9 +297,15 @@ final class AppState {
                 registrationFailed: pushRegistrationFailed,
                 silentPushAllowed: LiveRefreshPolicy.declaresSilentPush(Bundle.main.infoDictionary)
             ),
-            lastRefreshFailed: refreshProblem != nil
+            failures: refreshProblem == nil ? 0 : refreshFailures,
+            jitterUnit: refreshJitterUnit
         )
     }
+
+    /// Failed bundle refreshes in a row (the retry backoff, `LiveRefreshPolicy`); a success resets it.
+    private(set) var refreshFailures = 0
+    /// The retry's jitter, drawn once per failure (the poll's task restarts when the interval changes).
+    @ObservationIgnored private var refreshJitterUnit = 0.5
 
     // MARK: - Preferences (persisted)
 
@@ -374,6 +383,10 @@ final class AppState {
     /// The last prefetch left something missing (e.g. offline); retried after a successful refresh.
     @ObservationIgnored private var imagesIncomplete = false
     @ObservationIgnored private var hasAppliedDefaultTab = false
+    /// The customer journey (JourneyProbe.swift, Debug / Dev only): the run's device prefix and what
+    /// the probe reports besides the content (links, pushes, the screen opened).
+    private let journeyPrefix: String?
+    @ObservationIgnored private var journeyNotes = JourneyProbe.Notes()
     /// A notification tap that arrived before its event finished loading (cold launch).
     @ObservationIgnored private var pendingNotificationsEventId: Int?
     @ObservationIgnored private var inflightRefresh: (eventId: Int, token: UUID, task: Task<Void, Never>)?
@@ -404,20 +417,29 @@ final class AppState {
         usage.attachPerfMetrics()
         let defaults = UserDefaults.standard
         // The device id survives a reinstall through the Keychain (this phone only; DeviceIdentity).
-        // Screenshot mode leaves the Keychain alone.
+        // Screenshot mode and the customer journey leave the Keychain alone.
+        let journey = JourneyProbe.launchPrefix()
+        journeyPrefix = journey
         let identity = DeviceIdentity.resolve(
             defaults: defaults.string(forKey: Keys.deviceId),
-            keychain: ScreenshotMode.isActive ? nil : KeychainHelper.read(key: DeviceIdentity.keychainKey),
+            keychain: ScreenshotMode.isActive || journey != nil ? nil : KeychainHelper.read(key: DeviceIdentity.keychainKey),
             make: { UUID().uuidString })
-        deviceId = identity.id
-        if identity.saveDefaults { defaults.set(identity.id, forKey: Keys.deviceId) }
-        if identity.saveKeychain && !ScreenshotMode.isActive {
-            KeychainHelper.save(key: DeviceIdentity.keychainKey, value: identity.id)
+        if let journey {
+            // The run's device prefix (`ci-journey-<run>-`): the server never counts or pushes to it.
+            deviceId = JourneyProbe.deviceId(stored: identity.id, prefix: journey, appClip: JourneyProbe.isAppClip,
+                                             make: { UUID().uuidString })
+            defaults.set(deviceId, forKey: Keys.deviceId)
+        } else {
+            deviceId = identity.id
+            if identity.saveDefaults { defaults.set(identity.id, forKey: Keys.deviceId) }
+            if identity.saveKeychain && !ScreenshotMode.isActive {
+                KeychainHelper.save(key: DeviceIdentity.keychainKey, value: identity.id)
+            }
         }
         // Screenshot mode: no blue dot and no push (property observers don't run in init,
         // so the stored preferences are left untouched).
         let isScreenshot = ScreenshotMode.isActive
-        showUserLocation = isScreenshot ? false : defaults.object(forKey: Keys.showUserLocation) as? Bool ?? true
+        showUserLocation = isScreenshot ? ScreenshotMode.allowsPosition : defaults.object(forKey: Keys.showUserLocation) as? Bool ?? true
         notificationsEnabled = isScreenshot ? false : defaults.object(forKey: Keys.notificationsEnabled) as? Bool ?? false
         pushToken = defaults.string(forKey: Keys.pushToken)
         dismissedUpdateVersion = defaults.string(forKey: Keys.dismissedUpdateVersion)
@@ -481,9 +503,16 @@ final class AppState {
 
     var timeZone: TimeZone { currentEvent?.timeZone ?? .current }
 
-    /// The tab bar (TabLayout.swift): the event's own tabs (`display.tabs`, ≤ 5).
+    /// API-034: the event has a map (`EventBundle.hasMap`); true before a bundle is loaded. Without
+    /// one there's no Map tab, no distances and no location permission asked for.
+    var hasMap: Bool {
+        guard currentEvent != nil else { return true }
+        return EventBundle.hasMap(display, locations)
+    }
+
+    /// The tab bar (TabLayout.swift): the event's own tabs (`display.tabs`, ≤ 5), no Map without `hasMap`.
     var tabLayout: TabLayout {
-        let layout = TabLayout.resolve(display, hasFlyer: currentEvent?.flyerUrl != nil)
+        let layout = TabLayout.resolve(display, hasFlyer: currentEvent?.flyerUrl != nil, hasMap: hasMap)
         // Screenshot mode opens the tab of its screen (Home is otherwise always the default).
         return ScreenshotMode.current.map { layout.opening($0.screen.tab) } ?? layout
     }
@@ -544,6 +573,9 @@ final class AppState {
             return
         }
         #endif
+        if journeyPrefix != nil {
+            Task { await self.runJourney() }
+        }
         Task { await syncDevice() }
         Task { await checkForUpdate() }
         Task { await sendPendingLeaves() }
@@ -689,6 +721,20 @@ final class AppState {
             }
             return
         }
+        if screenshot.screen == .launch {
+            // The story's join step: the launch screen, whatever was joined before (in memory only;
+            // nothing saved is changed and no leave is sent).
+            if currentEvent != nil {
+                currentEvent = nil
+                resetContent()
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                StoryElements.shared.write()  // its element boxes (launch.scan, launch.nearby), as for the other screens
+                ScreenshotMode.writeMarker("ready \(screenshot.screen.rawValue) \(Self.keyWindowSize)")
+            }
+            return
+        }
         for attempt in 1...8 {
             if currentEvent == nil {
                 _ = await join(code: screenshot.eventCode)
@@ -709,6 +755,7 @@ final class AppState {
         }
         Task {
             try? await Task.sleep(for: .seconds(screenshot.settleSeconds))
+            StoryElements.shared.write()
             ScreenshotMode.writeMarker("ready \(screenshot.screen.rawValue) \(Self.keyWindowSize)")
         }
     }
@@ -724,7 +771,10 @@ final class AppState {
         if screen.seedsMySchedule {
             // Never stored: savePersonalState and the Undo history are off in screenshot mode,
             // and nothing here calls them.
-            let seed = ScreenshotMode.seed(schedule: bundle.schedule, locations: bundle.locations, now: .now)
+            // `wrap` ("That's a wrap"): the day's last sets, all ended (the story clock is after them).
+            let seed: (items: [Int], place: Int?) = screen == .wrap
+                ? (items: ScreenshotMode.wrapSeed(schedule: bundle.schedule, now: .now), place: nil)
+                : ScreenshotMode.seed(schedule: bundle.schedule, locations: bundle.locations, now: .now)
             personal.updateSchedule { schedule in
                 for id in seed.items { _ = schedule.add(.scheduleItem(id)) }
                 if let place = seed.place { _ = schedule.add(.location(place)) }
@@ -734,23 +784,31 @@ final class AppState {
             AppLog.debug(.uiAction, "Screenshot My schedule", ["name": "screenshot_seed", "count": .int(seed.items.count)])
         }
         switch screen {
-        case .assistant:
+        case .assistant, .ask:
             // The chat over Home once the tabs are on screen (launch returns first); the router
             // answers (the model is never ready in screenshot mode). ~2.5 s, inside the settle time.
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(1))
                 assistant.openPage()
                 try? await Task.sleep(for: .milliseconds(800))
-                for turn in ScreenshotMode.assistantTurns {
+                for turn in ScreenshotMode.turns(for: screen) {
                     assistant.submit(turn)
                     try? await Task.sleep(for: .milliseconds(300))
                 }
             }
         case .liveActivity:
             guard await LiveFollowController.shared.startForScreenshot() else { return "no live activity" }
-        case .liveActivityPreview:
-            guard let content = await LiveFollowController.shared.screenshotContent() else { return "no live activity content" }
+        case .liveActivityPreview, .wrap:
+            guard let content = await LiveFollowController.shared.screenshotContent(summary: screen == .wrap) else { return "no live activity content" }
             screenshotActivity = content
+        case .walk:
+            // The story's walk: the Map tab on the place, its card and route (the position comes
+            // from the simulator, set by the capture script).
+            guard let place = ScreenshotMode.current?.screenshotLocation(in: bundle.locations) else { return "no place to walk to" }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1))
+                showOnMap(locationId: place.id)
+            }
         default:
             break
         }
@@ -828,6 +886,7 @@ final class AppState {
             deleteSavedEvent()
         }
         AppLog.notice(.lifecycleEventJoined, "Joined event \(event.id)", ["event_id": .int(event.id), "via": .string(via)])
+        joinRefusal = nil
         if pendingLeaveEventIds.contains(event.id) { pendingLeaveEventIds.removeAll { $0 == event.id } }
         savedEventCode = event.eventCode
         currentEvent = event
@@ -854,10 +913,31 @@ final class AppState {
                 previewEventId = event.id
                 updatePreviewPolling()
             }
+        } catch APIError.eventFull(let message) {
+            // API-025: the server didn't register this device (an unpaid event's free limit). Back to the
+            // launch screen with its message; never retried on its own (the user can try again there).
+            AppLog.warning(.uiErrorShown, "Join refused: the event is full on its free trial",
+                           ["kind": "join", "status": 409])
+            guard currentEvent?.id == event.id else { return }
+            refuseJoin(message)
         } catch {
             // Retried later; the bundle works without it.
             AppLog.caught(error, .net, "join", level: .warning)
         }
+    }
+
+    /// API-025: leaves the event on this phone only (the server never registered it) and shows why.
+    private func refuseJoin(_ message: String) {
+        AppLog.notice(.lifecycleEventLeft, "Join refused: back to the launch screen",
+                      ["event_id": .int(currentEvent?.id ?? 0), "reason": "event_full_free"])
+        previewEventId = nil
+        updatePreviewPolling()
+        usage.flush()
+        savedEventCode = nil
+        currentEvent = nil
+        resetContent()
+        deleteSavedEvent()
+        joinRefusal = message
     }
 
     func leaveEvent() async {
@@ -887,7 +967,7 @@ final class AppState {
         await sendPendingLeaves()
         pendingLeaveEventIds = []
         await AttestationManager.shared.clearToken()
-        UserDefaults.standard.set(choice.rawValue, forKey: ServerSwitch.choiceKey)
+        Preferences.serverChoice = choice.rawValue
     }
 
     /// Sends the queued `POST leave/`s; each one the server accepted (or answered 404) is dropped.
@@ -953,6 +1033,7 @@ final class AppState {
         liveActivitySettings = nil
         loadError = nil
         refreshProblem = nil
+        refreshFailures = 0
         lastRefreshed = nil
         hasAppliedDefaultTab = false
         mapNavigation.reset()
@@ -975,7 +1056,9 @@ final class AppState {
     /// event share one request; a 304 just marks the content as fresh.
     /// `silent` (polls and pushes) doesn't toggle `isLoading`, so no spinners
     /// flash; errors are recorded the same way as any refresh.
-    func refreshBundle(silent: Bool = false, source: RefreshSource = .foreground) async {
+    /// `fresh` (the preview phone's long-poll): a fetch already in flight is waited for, then
+    /// this one fetches again, since that fetch may have started before the change it was told about.
+    func refreshBundle(silent: Bool = false, source: RefreshSource = .foreground, fresh: Bool = false) async {
         guard let eventId = currentEvent?.id else { return }
         // Right after a fetch (a join's, say) a foreground or poll refresh adds nothing; pushes and
         // pull to refresh always go (network trace: 3 bundle requests within a minute).
@@ -985,7 +1068,7 @@ final class AppState {
         }
         if let inflight = inflightRefresh, inflight.eventId == eventId {
             await inflight.task.value
-            return
+            guard fresh, currentEvent?.id == eventId, !Task.isCancelled else { return }
         }
         let token = UUID()
         let task = Task { await self.fetchBundle(eventId: eventId, silent: silent, source: source) }
@@ -1015,6 +1098,7 @@ final class AppState {
             // Avoid needless observation churn from the polls.
             if loadError != nil { loadError = nil }
             if refreshProblem != nil { refreshProblem = nil }
+            if refreshFailures != 0 { refreshFailures = 0 }
             switch result {
             case .updated(let bundle, let newEtag, let data):
                 let previous = contentVersion
@@ -1049,11 +1133,15 @@ final class AppState {
             guard currentEvent?.id == eventId else { return }
             // Saved content stays on screen; the badge shows the last successful refresh.
             loadError = error.localizedDescription
+            refreshJitterUnit = Double.random(in: 0...1)
+            refreshFailures += 1
             refreshProblem = RefreshProblem(error)
         }
     }
 
     private func apply(_ bundle: EventBundle) {
+        // "See it work" story clock (screenshot mode only): the bundle rebased in memory, never saved.
+        let bundle = ScreenshotMode.current?.storyBundle(bundle, now: .now) ?? bundle
         let signpost = AppSignpost.begin(.bundleApply)
         defer { AppSignpost.end(signpost, ["items": .int(bundle.schedule.count)]) }
         let isFirstApply = !hasAppliedDefaultTab
@@ -1099,6 +1187,7 @@ final class AppState {
         refreshDerivedPlan()
         assistant.refreshLive()
         liveFollowNeedsUpdate()
+        writeJourneyState("bundle")
     }
 
     /// The search index is built off the main actor (main-thread audit, batch 7: thousands of
@@ -1240,11 +1329,29 @@ final class AppState {
     /// invocations). A shared plan link joins its event, then (readable payload)
     /// keeps the plan in `pendingSharedPlan` for the assistant. On failure the user stays where
     /// they are.
+    /// A URL the scene was opened with (`onOpenURL`): Universal Links, the website's `attnd://` button
+    /// (the app only) and Live Activity links (`attnd-live://`).
+    func handleOpenURL(_ url: URL) async {
+        if url.scheme == "https" || url.scheme == "http" {
+            await handleDeepLink(url)
+        } else if url.scheme?.lowercased() == "attnd" {
+            if let link = DeepLink.httpsURL(fromAppScheme: url) {
+                await handleDeepLink(link)
+            }
+        } else {
+            await openLiveActivityLink(url)
+        }
+    }
+
     func handleDeepLink(_ url: URL) async {
         // The same link can arrive twice (onOpenURL and onContinueUserActivity): handle it once.
         let now = Date()
         if let last = lastDeepLink, last.url == url, now.timeIntervalSince(last.at) < 5 { return }
         lastDeepLink = (url, now)
+        if journeyPrefix != nil {
+            journeyNotes.lastLink = url.absoluteString
+            writeJourneyState("link")
+        }
         // A link that launched the app: the saved event first, so a link to the event already
         // joined works offline (`join(code:)` needs no lookup then).
         await restoreSavedEventIfNeeded()
@@ -1260,7 +1367,13 @@ final class AppState {
         }
         guard let code = DeepLink.eventCode(from: url) else { return }
         AppLog.info(.lifecycleDeepLink, "Opened by a join link", ["kind": "join", "target": "/join/{id}/"])
-        await join(code: code, via: "link", previewToken: DeepLink.previewToken(from: url))
+        let attend = AttendedJourney.isAllowed ? AttendedJourney.token(from: url) : nil
+        if let attend { AttendedJourney.current = attend }  // an attended journey run (dev server builds only)
+        let joined = await join(code: code, via: "link", previewToken: DeepLink.previewToken(from: url))
+        if attend != nil, joined {
+            AttendedJourney.mark("device.joined", ["event": code, "app_version": APIClient.shared.appVersion ?? "",
+                                                   "push_token": pushToken == nil ? "none" : "yes"])
+        }
     }
 
     /// Looks up an event by code (QR codes, deep links) and joins it, leaving any
@@ -1340,6 +1453,10 @@ final class AppState {
         pushRegistrationFailed = false
         // Never the token itself.
         AppLog.info(.pushToken, "APNs token received", ["kind": "apns", "changed": .bool(token != pushToken), "length": .int(token.count)])
+        if journeyPrefix != nil {
+            journeyNotes.pushRegistration = "token"
+            writeJourneyState("push-token")
+        }
         guard !token.isEmpty, token != pushToken else { return }
         pushToken = token
         Task { await syncDevice() }
@@ -1349,6 +1466,10 @@ final class AppState {
     func pushRegistrationDidFail(_ error: Error? = nil) {
         pushRegistrationFailed = true
         let ns = error.map { $0 as NSError }
+        if journeyPrefix != nil {
+            journeyNotes.pushRegistration = "failed: \(ns?.domain ?? "unknown") \(ns?.code ?? 0)"
+            writeJourneyState("push-token")
+        }
         AppLog.warning(.pushTokenFailed, "APNs registration failed: polling every 60 s", [
             "error": .string(ns?.localizedDescription ?? "unknown"), "domain": .string(ns?.domain ?? ""), "code": .int(ns?.code ?? 0),
         ])
@@ -1410,6 +1531,14 @@ final class AppState {
     @discardableResult
     func handlePush(_ payload: PushPayload, opened: Bool) async -> Bool {
         let received = ContinuousClock.now
+        if journeyPrefix != nil {
+            journeyNotes.note(JourneyProbe.Push(kind: payload.kindName, eventId: payload.eventId,
+                                                contentVersion: payload.contentVersion, at: JourneyProbe.timestamp(.now)))
+            writeJourneyState("push")
+        }
+        if AttendedJourney.current != nil {
+            AttendedJourney.mark("device.push", ["type": payload.kindName, "opened": opened ? "yes" : "no"])
+        }
         AppLog.info(opened ? .pushOpened : .pushReceived, "Push \(payload.kindName)\(opened ? " opened" : "")", {
             var fields: LogFields = ["type": .string(payload.kindName)]
             if let version = payload.contentVersion { fields["content_version"] = .int(version) }
@@ -1453,7 +1582,8 @@ final class AppState {
             let delay = ContentUpdatePolicy.jitter(maxMilliseconds: payload.jitterMilliseconds)
             try? await Task.sleep(for: delay)
             guard currentEvent?.id == eventId else { return false }
-            await refreshBundle(silent: true, source: .push)
+            // `fresh`: a fetch in flight may predate the version this push announces.
+            await refreshBundle(silent: true, source: .push, fresh: true)
             let ms = (ContinuousClock.now - received).wholeMilliseconds
             PerfMetrics.shared.record(.perfPushRefreshDelay, detail: PerfBucket.pushRefreshDelay(ms: ms))
             await diskTask?.value
@@ -1465,6 +1595,14 @@ final class AppState {
             await refreshBundle(source: .push)
         }
         await diskTask?.value
+        if AttendedJourney.current != nil, payload.kind == .notification,
+           let id = payload.notificationId, notifications.first(where: { $0.id == id })?.priority == .urgent {
+            AttendedJourney.mark("device.urgent", ["notification_id": String(id)])
+            if let live = LiveFollowController.shared.journeySummary {
+                AttendedJourney.mark("device.live", ["urgent_shown": live.urgent == nil ? "no" : "yes",
+                                                     "push_token": live.pushToken ? "yes" : "no"])
+            }
+        }
         AppLog.info(.pushHandled, "Push handled", [
             "type": .string(payload.kindName), "action": .string(opened ? "shown" : "refreshed"),
             "ms": .int((ContinuousClock.now - received).wholeMilliseconds),
@@ -1887,9 +2025,11 @@ final class AppState {
                 guard !Task.isCancelled, currentEvent?.id == event.id else { return }
                 switch PreviewPoll.next(answer, since: since) {
                 case .refresh:
-                    // At once, no random wait (a preview phone). A refresh that didn't move the
-                    // version (offline, an error) waits before asking again.
-                    await refreshBundle(silent: true, source: .push)
+                    // At once, no random wait (a preview phone), and `fresh`: a fetch already in
+                    // flight may have started before the change and answer the old version, so this
+                    // one fetches after it instead of sharing it (Dec 2, 2026: that cost a 15 s wait).
+                    // A refresh that didn't move the version (offline, an error) waits before asking again.
+                    await refreshBundle(silent: true, source: .push, fresh: true)
                     if contentVersion == since { try await Task.sleep(for: .seconds(15)) }
                 case .wait(let seconds):
                     if seconds > 0 { try await Task.sleep(for: .seconds(seconds)) }
@@ -2192,234 +2332,6 @@ enum StorageDirectory {
     }
 }
 
-// MARK: - Offline images (API-007)
-
-/// Location images, the event logo and the flyer (image or PDF), on disk in
-/// `Application Support/attnd-images/<sha256(url)>.<ext>` (see `MediaCache` for the rules).
-/// Application Support for the same reason as `EventStore`: Caches can be purged right when
-/// the attendee is offline at the venue. Excluded from backups; capped at 300 MB.
-///
-/// `sync` prefetches everything the current bundle references (4 downloads at a time), and
-/// only after all of them were attempted deletes files the bundle no longer references. A
-/// failed download keeps the old file. Views load through `data(for:)` (disk first, then the
-/// network, stored for next time). `removeAll` (leave / switch) bumps a generation so
-/// downloads that were already running never land in the emptied directory.
-actor ImageStore {
-    static let shared = ImageStore()
-
-    private let directory: URL?
-    private let session: URLSession
-    private var generation = 0
-    /// The newest prefetch; an older one skips pruning so it can't delete the newer set.
-    private var latestSync: UUID?
-    private var inflight: [URL: (id: UUID, task: Task<Bool, Never>)] = [:]
-    /// URLs that turned out larger than `MediaCache.maxFileBytes`, not retried this session.
-    private var tooLarge: Set<URL> = []
-
-    init(directoryName: String = "attnd-images") {
-        directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent(directoryName, isDirectory: true)
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 120
-        config.urlCache = nil
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        session = URLSession(configuration: config)
-    }
-
-    private func fileURL(for url: URL) -> URL? {
-        directory?.appendingPathComponent(MediaCache.fileName(for: url))
-    }
-
-    /// The cached bytes for `url`, without touching the network.
-    func cachedData(for url: URL) -> Data? {
-        guard let file = fileURL(for: url) else { return nil }
-        return try? Data(contentsOf: file, options: .mappedIfSafe)
-    }
-
-    /// Disk first; otherwise downloads (and keeps) the file. nil when neither works or the
-    /// file is too large to cache.
-    func data(for url: URL) async -> Data? {
-        // API-031: live Google photos only through the HTTP cache (their `max-age`), no file.
-        if MediaCache.isLivePlacePhoto(url) {
-            return await Self.httpCached(url)
-        }
-        if let data = cachedData(for: url) { return data }
-        _ = await fetch(url)
-        return cachedData(for: url)
-    }
-
-    /// Prefetches `urls`, then prunes. Returns false when something referenced could not be
-    /// fetched (offline, server error), so the caller can try again later.
-    func sync(_ urls: [URL]) async -> Bool {
-        guard let directory else { return false }
-        let token = UUID()
-        latestSync = token
-        let startGeneration = generation
-        let files = Dictionary(listFiles().map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
-        let total = files.values.reduce(0) { $0 + $1.bytes }
-        let now = Date.now
-        let todo = urls.filter { url in
-            !tooLarge.contains(url)
-                && MediaCache.needsDownload(existing: files[MediaCache.fileName(for: url)], now: now)
-        }
-        var allFetched = true
-        let started = ContinuousClock.now
-        await withTaskGroup(of: Bool.self) { group in
-            var running = 0
-            for url in todo {
-                guard !Task.isCancelled, generation == startGeneration else { break }
-                let isNew = files[MediaCache.fileName(for: url)] == nil
-                // Over budget: keep re-checking what we have, but don't add new files.
-                // (The budget is checked against the size at the start; pruning below
-                // enforces it exactly once the downloads are done.)
-                if isNew, total >= MediaCache.maxTotalBytes { allFetched = false; continue }
-                if running >= MediaCache.maxConcurrentDownloads {
-                    if await group.next() == false { allFetched = false }
-                    running -= 1
-                }
-                running += 1
-                group.addTask { await self.fetch(url) }
-            }
-            for await ok in group where !ok { allFetched = false }
-        }
-        guard !Task.isCancelled, generation == startGeneration, latestSync == token else { return false }
-        // Prune: unreferenced files, then the largest referenced ones while over budget.
-        let referenced = Set(urls.map(MediaCache.fileName(for:)))
-        for name in MediaCache.filesToDelete(listFiles(), referenced: referenced) {
-            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
-        }
-        let missing = urls.contains { url in
-            guard !tooLarge.contains(url), let file = fileURL(for: url) else { return false }
-            return !FileManager.default.fileExists(atPath: file.path)
-        }
-        AppLog.debug(.storageImagesPrefetch, "Images: \(urls.count) referenced, \(todo.count) fetched", [
-            "total": .int(urls.count), "fetched": .int(todo.count), "failed": .int(allFetched && !missing ? 0 : 1),
-            "ms": .int((ContinuousClock.now - started).wholeMilliseconds),
-        ])
-        return allFetched && !missing
-    }
-
-    /// Deletes every cached file (leave / switch events).
-    func removeAll() {
-        generation += 1
-        latestSync = nil
-        inflight = [:]
-        tooLarge = []
-        guard let directory else { return }
-        try? FileManager.default.removeItem(at: directory)
-    }
-
-    /// A session that honours HTTP caching (memory + a small disk URLCache, as the system keeps
-    /// it), for content that may only be cached as the server's headers allow.
-    private static let httpCachingSession: URLSession = {
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 30
-        config.requestCachePolicy = .useProtocolCachePolicy
-        config.urlCache = URLCache(memoryCapacity: 8 * 1024 * 1024, diskCapacity: 40 * 1024 * 1024)
-        return URLSession(configuration: config)
-    }()
-
-    static func httpCached(_ url: URL) async -> Data? {
-        guard let (data, response) = try? await httpCachingSession.data(from: url),
-              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
-        return data
-    }
-
-    // MARK: Downloads
-
-    /// One download per URL at a time; prefetch and views share it.
-    private func fetch(_ url: URL) async -> Bool {
-        if let existing = inflight[url] { return await existing.task.value }
-        let id = UUID()
-        let startGeneration = generation
-        let task = Task { await self.download(url, generation: startGeneration) }
-        inflight[url] = (id, task)
-        let ok = await task.value
-        if inflight[url]?.id == id { inflight[url] = nil }
-        return ok
-    }
-
-    private func download(_ url: URL, generation startGeneration: Int) async -> Bool {
-        guard let directory, let destination = fileURL(for: url) else { return false }
-        let temporary: URL
-        let response: URLResponse
-        do {
-            (temporary, response) = try await session.download(from: url)
-        } catch {
-            AppLog.warning(.netImageFailed, "Image download failed", [
-                "error": .string((error as? URLError).map(LogRedaction.urlErrorKind) ?? "other"), "status": 0,
-            ])
-            return false
-        }
-        defer { try? FileManager.default.removeItem(at: temporary) }
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            AppLog.warning(.netImageFailed, "Image download failed (\((response as? HTTPURLResponse)?.statusCode ?? 0))",
-                           ["error": "http", "status": .int((response as? HTTPURLResponse)?.statusCode ?? 0)])
-            return false
-        }
-        let bytes = (try? temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        guard bytes > 0 else { return false }
-        guard bytes <= MediaCache.maxFileBytes else {
-            tooLarge.insert(url)
-            return false
-        }
-        // Left or switched events while downloading: don't repopulate the emptied cache.
-        guard generation == startGeneration else { return false }
-        StorageDirectory.prepare(directory)
-        do {
-            if FileManager.default.fileExists(atPath: destination.path) {
-                _ = try FileManager.default.replaceItemAt(destination, withItemAt: temporary)
-            } else {
-                try FileManager.default.moveItem(at: temporary, to: destination)
-            }
-            return true
-        } catch {
-            // The image is shown from memory and fetched again next time.
-            AppLog.caught(error, .storage, "image_store", level: .warning)
-            return false
-        }
-    }
-
-    private func listFiles() -> [MediaCache.CachedFile] {
-        guard let directory else { return [] }
-        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
-        let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
-        return urls.compactMap { url in
-            guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { return nil }
-            return MediaCache.CachedFile(
-                name: url.lastPathComponent,
-                bytes: values.fileSize ?? 0,
-                modified: values.contentModificationDate ?? .distantPast
-            )
-        }
-    }
-}
-
-/// Decoded images in memory (NSCache is thread-safe), so lists scroll without re-decoding.
-final class ImageMemoryCache: @unchecked Sendable {
-    static let shared = ImageMemoryCache()
-
-    private let cache = NSCache<NSURL, UIImage>()
-
-    init() {
-        cache.totalCostLimit = 96 * 1024 * 1024
-    }
-
-    func image(for url: URL) -> UIImage? {
-        cache.object(forKey: url as NSURL)
-    }
-
-    func insert(_ image: UIImage, for url: URL) {
-        let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
-        cache.setObject(image, forKey: url as NSURL, cost: cost)
-    }
-
-    func removeAll() {
-        cache.removeAllObjects()
-    }
-}
-
 /// The Undo toast over the tabs.
 struct UndoToast: Identifiable {
     var id: UUID
@@ -2440,6 +2352,147 @@ enum LayoutAudit {
 
 private extension String {
     var nilIfEmptyAudit: String? { isEmpty ? nil : self }
+}
+
+// MARK: - Customer journey (JourneyProbe.swift)
+
+extension AppState {
+    /// Writes what the app shows for the journey runner (nothing outside a journey).
+    fileprivate func writeJourneyState(_ reason: String) {
+        guard journeyPrefix != nil else { return }
+        let layout = tabLayout
+        var state = JourneyProbe.State(reason: reason, writtenAt: JourneyProbe.timestamp(.now),
+                                       launch: JourneyProbe.argument(JourneyProbe.launchKey), deviceId: deviceId,
+                                       appClip: JourneyProbe.isAppClip)
+        if let event = currentEvent, hasAppliedDefaultTab {
+            state.event = JourneyProbe.EventInfo(id: event.id, code: event.eventCode, name: event.name,
+                                                 timeZone: event.timeZoneIdentifier)
+            state.contentVersion = contentVersion ?? event.contentVersion
+            state.tabs = layout.tabs.map(\.rawValue)
+            state.defaultTab = layout.defaultTab.rawValue
+            state.selectedTab = selectedTab.rawValue
+            state.themeLightPrimary = event.theme?.light?.primary
+            state.locations = locations.map(JourneyProbe.place)
+            state.schedule = schedule.map(JourneyProbe.item)
+            state.notifications = notifications.map(JourneyProbe.note)
+            state.myScheduleItems = mySchedule.itemIds.sorted()
+        }
+        state.sheet = presentedSheet?.rawValue
+        state.pendingTour = pendingTour
+        state.hasAssistant = hasAssistant
+        state.assistantOpen = assistant.pageOpen
+        state.screen = journeyNotes.screen
+        state.screenError = journeyNotes.screenError
+        state.command = journeyNotes.command
+        state.lastLink = journeyNotes.lastLink
+        state.pushes = journeyNotes.pushes
+        state.pushRegistration = journeyNotes.pushRegistration
+        state.offline = JourneyProbe.isOffline
+        state.liveActivity = LiveFollowController.shared.journeySummary
+        if let bundle = currentBundle {
+            state.organizerChanges = mySchedule.organizerChanges(bundle).map { change in
+                switch change.kind {
+                case .moved(let start): return "moved|\(change.name)|\(JourneyProbe.timestamp(start))"
+                case .changed: return "changed|\(change.name)"
+                case .cancelled: return "cancelled|\(change.name)"
+                }
+            }
+        }
+        JourneyProbe.write(state)
+    }
+
+    /// The runner's launch arguments: a scanned QR payload to join (the scanner's path), then a screen to open.
+    fileprivate func runJourney() async {
+        writeJourneyState("launch")
+        if let scanned = JourneyProbe.argument(JourneyProbe.scannedKey) {
+            if let code = DeepLink.eventCode(fromScanned: scanned) {
+                _ = await join(code: code, via: "qr", previewToken: DeepLink.previewToken(fromScanned: scanned))
+            } else {
+                journeyNotes.screenError = "QR payload not recognised"
+            }
+            writeJourneyState("scanned")
+        }
+        // A link handed over as an argument takes the scene's own path (`handleOpenURL`), for when the
+        // simulator holds `simctl openurl` behind its "Open in Attnd?" confirmation.
+        if let raw = JourneyProbe.argument(JourneyProbe.openURLKey), let url = URL(string: raw) {
+            await handleOpenURL(url)
+            writeJourneyState("opened")
+        }
+        if let screen = JourneyProbe.argument(JourneyProbe.screenKey) {
+            // The saved event is restored and refreshed by the normal launch; wait for it to be shown.
+            var waited = 0
+            while !(hasAppliedDefaultTab && currentEvent != nil), waited < 90 {
+                try? await Task.sleep(for: .seconds(1))
+                waited += 1
+            }
+            journeyNotes.screenError = openJourneyScreen(screen)
+            // Give SwiftUI time to show it before the runner takes the screenshot.
+            try? await Task.sleep(for: .seconds(2))
+            journeyNotes.screen = screen
+            writeJourneyState("screen")
+        }
+        await followJourneyCommands()
+    }
+
+    /// The runner's later screens without a relaunch (`JourneyProbe.commandFileName`, polled twice a second while the
+    /// app runs). A command already there at launch is an earlier launch's: never carried out again.
+    private func followJourneyCommands() async {
+        var handled = JourneyProbe.readCommand()?.id
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard let command = JourneyProbe.readCommand(), command.id != handled else { continue }
+            handled = command.id
+            journeyNotes.screenError = openJourneyScreen(command.screen)
+            try? await Task.sleep(for: .seconds(1))
+            journeyNotes.screen = command.screen
+            journeyNotes.command = command.id
+            writeJourneyState("command")
+        }
+    }
+
+    /// Opens one screen the way a person would get there; returns why it couldn't (nil: opened).
+    private func openJourneyScreen(_ screen: String) -> String? {
+        guard let bundle = currentBundle else { return "no event shown" }
+        pendingTour = false
+        presentedSheet = nil
+        if assistant.pageOpen { assistant.closePage() }
+        let tabs: [String: EventTab] = ["home": .home, "map": .map, "places": .locations, "schedule": .schedule,
+                                        "my-schedule": .schedule, "updates": .notifications]
+        if let tab = tabs[screen] {
+            return select(tab) ? nil : "\(tab.rawValue) isn't one of the event's tabs"
+        }
+        if screen.hasPrefix("heart:") {
+            // Phase 4: the heart on one item by id (the live items), then the Schedule tab.
+            guard let id = Int(screen.dropFirst(6)), bundle.scheduleItem(id) != nil else { return "no item \(screen)" }
+            if !isInSchedule(.scheduleItem(id)) { setHeart(true, for: .scheduleItem(id)) }
+            _ = select(.schedule)
+            return isInSchedule(.scheduleItem(id)) ? nil : "the heart didn't add \(id)"
+        }
+        switch screen {
+        case "place":
+            guard let place = bundle.locations.first else { return "no place" }
+            navigate(to: .location(place.id))
+        case "item":
+            guard let item = bundle.schedule.first else { return "no schedule item" }
+            navigate(to: .scheduleItem(item.id))
+        case "heart":
+            // The heart on the first upcoming item (else the first), then My schedule (the Schedule tab's first section).
+            let now = Date.now
+            guard let item = bundle.schedule.first(where: { ($0.startTime ?? .distantPast) > now }) ?? bundle.schedule.first
+            else { return "no schedule item" }
+            if !isInSchedule(.scheduleItem(item.id)) { setHeart(true, for: .scheduleItem(item.id)) }
+            _ = select(.schedule)
+            return isInSchedule(.scheduleItem(item.id)) ? nil : "the heart didn't add \(item.id)"
+        case "assistant":
+            guard hasAssistant else { return "unavailable: no on-device model on this simulator" }
+            openPlanPage()
+        case "options":
+            presentedSheet = .options
+        default:
+            return "unknown screen \(screen)"
+        }
+        return nil
+    }
 }
 
 extension AppState {

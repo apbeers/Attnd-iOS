@@ -54,10 +54,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     /// ("Happening now", "Up next"): Spotlight items, Home Screen quick actions and saved user
     /// activities. Removed once per build.
     private static func removeOldShortcuts(_ application: UIApplication) {
-        let key = "pref.oldShortcutsRemovedBuild"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
-        guard UserDefaults.standard.string(forKey: key) != build else { return }
-        UserDefaults.standard.set(build, forKey: key)
+        guard Preferences.oldShortcutsRemovedBuild != build else { return }
+        Preferences.oldShortcutsRemovedBuild = build
         application.shortcutItems = nil
         NSUserActivity.deleteAllSavedUserActivities {}
         CSSearchableIndex.default().deleteAllSearchableItems { error in

@@ -439,6 +439,13 @@ enum ReservedRegionLayout {
         var leading: CGFloat = 0
         var bottom: CGFloat = 0
         var trailing: CGFloat = 0
+
+        /// Whole points, rounded up (a region's frame already includes its margins), so sub-point
+        /// noise in the measured regions never counts as a change.
+        func rounded() -> Insets {
+            func up(_ value: CGFloat) -> CGFloat { max(0, (value - 0.01).rounded(.up)) }
+            return Insets(top: up(top), leading: up(leading), bottom: up(bottom), trailing: up(trailing))
+        }
     }
 
     /// - Parameters:
@@ -481,6 +488,42 @@ enum ReservedRegionLayout {
             bottom: size.height - band.maxY,
             trailing: size.width - band.maxX
         )
+    }
+}
+
+/// Guards `ReservedRegionProbe` against a layout feedback loop (crash of Dec 10, 2026: build 214
+/// on an iPhone Duo was killed by the watchdog, 0x8BADF00D, with the main thread busy in SwiftUI
+/// layout). The probe writes state during layout; if its measurement ever depends on what that
+/// state does to the layout, the insets flip back and forth on every pass and the main thread
+/// never gets out of layout. At most `maxChanges` changes are applied per `window`; the next one
+/// trips the gate (logged once, `ui.layout_loop`) and later ones in that window are held, then
+/// the latest held value is applied once the window has passed.
+struct RegionUpdateGate: Sendable {
+    enum Decision: Hashable, Sendable {
+        case apply
+        /// The first change over the limit in this window: hold it and log.
+        case trip
+        /// Over the limit again in the same window: hold it.
+        case hold
+    }
+
+    static let window: TimeInterval = 1
+    static let maxChanges = 6
+
+    private var windowStart: TimeInterval = -.infinity
+    private var changes = 0
+
+    init() {}
+
+    /// A change is about to be applied at `now` (seconds, monotonic).
+    mutating func decide(at now: TimeInterval) -> Decision {
+        if now - windowStart >= Self.window || now < windowStart {
+            windowStart = now
+            changes = 0
+        }
+        changes += 1
+        if changes <= Self.maxChanges { return .apply }
+        return changes == Self.maxChanges + 1 ? .trip : .hold
     }
 }
 

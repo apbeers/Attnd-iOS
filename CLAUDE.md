@@ -20,6 +20,7 @@ This repo's `docs/` says how **iOS** implements them and where it differs. Each 
 
 ## Working here
 
+- **Keep the main chat free**: do the owner's requests in background sub-agents (builds, tests, CI and deploy waits, releases included); the main session plans, launches, answers and reports, and never sits waiting on a pipeline.
 - `main` = production (default branch), `develop` = dev / TestFlight. While there are no real users, commit and push
   straight to `develop` (no feature branches or PRs); merge `develop` → `main` to release.
 - **API changes start in attnd-web**: don't build against API behaviour that isn't in `API_V2.md`. A feature that
@@ -34,6 +35,8 @@ This repo's `docs/` says how **iOS** implements them and where it differs. Each 
 
 ## Rules for code here
 
+- **Before committing**, run `python3 scripts/arch/check.py --changed origin/develop` and fix the warnings in files you
+  touched (rules in `docs/arch.toml`; `../Attnd-Web/docs/system/architecture-checks.md` → App rules).
 - **Apple frameworks only**: no SPM, CocoaPods, Carthage or Firebase; push is APNs directly.
 - **The app and the App Clip are identical**: every new `.swift` file in `Attnd/` goes into both `Attnd/compile-sources`
   and `AttndAppClip/compile-sources` in `Attnd.xcodeproj/project.xcproj` (JSON, trailing commas; Xcode 27.2), and

@@ -75,6 +75,20 @@ final class LiveFollowTests: XCTestCase {
 
     // MARK: - The followed day
 
+    // iOS 26.0 pads the hour of `.hour(.defaultDigits(amPM: .omitted))` in 12-hour locales ("04:30").
+    func testClockTextDropsTheHourPaddingInTwelveHourLocales() {
+        let us = Locale(identifier: "en_US")
+        let de = Locale(identifier: "de_DE")
+        XCTAssertTrue(ClockText.uses12HourClock(us))
+        XCTAssertFalse(ClockText.uses12HourClock(de))
+        XCTAssertEqual(ClockText.unpadded("04:30", locale: us), "4:30")
+        XCTAssertEqual(ClockText.unpadded("Sun 04:30", locale: us), "Sun 4:30")
+        XCTAssertEqual(ClockText.unpadded("4:30", locale: us), "4:30")
+        XCTAssertEqual(ClockText.unpadded("10:05", locale: us), "10:05")
+        XCTAssertEqual(ClockText.unpadded("12:00", locale: us), "12:00")
+        XCTAssertEqual(ClockText.unpadded("04:30", locale: de), "04:30")
+    }
+
     func testFollowDay_TodayWithoutHeartsFollowsTheSchedule() throws {
         let today = try XCTUnwrap(day())
         XCTAssertFalse(today.followsHearts)
@@ -392,6 +406,11 @@ final class LiveFollowTests: XCTestCase {
         XCTAssertEqual(decorated.buttons, ["map"])
         XCTAssertEqual(decorated.staleText, "Open the app")
         XCTAssertNil(decorated.lateState)
+        // API-034: the Map button only for a place the Map tab can show (Android's case too).
+        let place = try XCTUnwrap((state.next ?? state.current)?.locationId)
+        XCTAssertNil(LiveActivityPlanner.decorate(state, day: mine, settings: nil, hasMine: true, late: nil, mapPlaces: [place]).buttons)
+        XCTAssertEqual(LiveActivityPlanner.decorate(state, day: mine, settings: nil, hasMine: true, late: nil, mapPlaces: []).buttons, ["skip"])
+        XCTAssertEqual(LiveActivityPlanner.decorate(state, day: mine, settings: organizer, hasMine: true, late: nil, mapPlaces: []).buttons, [])
     }
 
     func testDecorate_RunningLateFromMySchedulesDayView() throws {

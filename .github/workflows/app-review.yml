@@ -65,18 +65,18 @@ jobs:
           "$RUNNER_TEMP/asc/bin/pip" install --quiet --disable-pip-version-check "pyjwt[crypto]"
           echo "$RUNNER_TEMP/asc/bin" >> "$GITHUB_PATH"
       - name: Versions (before)
-        run: python scripts/ci/asc.py status | tee -a "$GITHUB_STEP_SUMMARY"
+        run: python -P scripts/ci/asc.py status | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Submit the editable version
         if: inputs.action == 'submit'
         env:
           BUILD: ${{ inputs.build }}
           PHASED: ${{ inputs.phased && '--phased' || '' }}
-        run: python scripts/ci/asc.py submit ${BUILD:+--build "$BUILD"} $PHASED
+        run: python -P scripts/ci/asc.py submit ${BUILD:+--build "$BUILD"} $PHASED
       - name: Phased release
         if: inputs.action == 'pause' || inputs.action == 'resume' || inputs.action == 'complete'
         env:
           STATE: ${{ inputs.action == 'pause' && 'PAUSED' || inputs.action == 'resume' && 'ACTIVE' || 'COMPLETE' }}
-        run: python scripts/ci/asc.py phased --state "$STATE"
+        run: python -P scripts/ci/asc.py phased --state "$STATE"
       - name: Crash rate (vitals) and the brake
         if: inputs.action == 'vitals'
         env:
@@ -85,13 +85,13 @@ jobs:
           REQUEST: ${{ inputs.request_reports && '--request-reports' || '' }}
         run: |
           set +e
-          python scripts/ci/asc.py vitals ${VERSION:+--version "$VERSION"} $REQUEST | tee vitals.txt
+          python -P scripts/ci/asc.py vitals ${VERSION:+--version "$VERSION"} $REQUEST | tee vitals.txt
           rc=${PIPESTATUS[0]}
           set -e
           grep '^VITALS' vitals.txt >> "$GITHUB_STEP_SUMMARY" || true
           if [ "$rc" = 3 ] && [ "$BRAKE" = true ]; then
             echo "Crash spike: pausing the phased release" | tee -a "$GITHUB_STEP_SUMMARY"
-            python scripts/ci/asc.py phased --state PAUSED | tee -a "$GITHUB_STEP_SUMMARY"
-            python scripts/ci/asc.py status | tee -a "$GITHUB_STEP_SUMMARY"
+            python -P scripts/ci/asc.py phased --state PAUSED | tee -a "$GITHUB_STEP_SUMMARY"
+            python -P scripts/ci/asc.py status | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           exit "$rc"

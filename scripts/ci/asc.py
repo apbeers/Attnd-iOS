@@ -277,7 +277,7 @@ def phased(args, app):
     if args.state not in ('PAUSED', 'ACTIVE', 'COMPLETE'):
         sys.exit('phased needs --state PAUSED, ACTIVE or COMPLETE')
     versions = must('GET', f'/v1/apps/{app}/appStoreVersions',
-                    {'filter[platform]': 'IOS', 'filter[appVersionState]': 'READY_FOR_DISTRIBUTION,READY_FOR_SALE',
+                    {'filter[platform]': 'IOS', 'filter[appVersionState]': 'READY_FOR_DISTRIBUTION',
                      'limit': 1})['data']
     if not versions:
         sys.exit('No version on sale.')
@@ -378,7 +378,7 @@ def vitals(args, app):
     target = args.version
     if not target:
         on_sale = must('GET', f'/v1/apps/{app}/appStoreVersions', {
-            'filter[platform]': 'IOS', 'filter[appVersionState]': 'READY_FOR_DISTRIBUTION,READY_FOR_SALE',
+            'filter[platform]': 'IOS', 'filter[appVersionState]': 'READY_FOR_DISTRIBUTION',
             'limit': 1})['data']
         if not on_sale:
             return done('no-data', 'no version on sale')

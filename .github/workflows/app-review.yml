@@ -1,10 +1,27 @@
-# Submit for App Review (manual): submits the App Store version that the release run on main prepared
-# (build attached, listing text and What's New set) as it is. Released automatically after approval.
-# Linux only (nothing to build). Started by hand or by Claude when the owner asks; needs the file on main.
+# App Store review and release (manual): submits the App Store version that the release run on main prepared
+# (build attached, listing text and What's New set) as it is, released automatically after approval. Also reads the
+# state of the newest versions and pauses / resumes / completes a phased release.
+# Linux only (nothing to build). Started by hand, by Claude when the owner asks, or by the weekly maintenance run
+# (attnd-web docs/ops/weekly-maintenance.md: store.ios_submit with the proven build and a phased release; store.halt
+# pauses it). Needs the file on main to be listed; a dispatch with ref=develop runs develop's copy.
 name: Submit for App Review
 
 on:
   workflow_dispatch:
+    inputs:
+      action:
+        description: 'submit (for App Review), status (read only), pause / resume / complete (the phased release)'
+        type: choice
+        options: [submit, status, pause, resume, complete]
+        default: submit
+      build:
+        description: 'submit: the build number that must be the attached one (empty: whatever is attached)'
+        type: string
+        default: ''
+      phased:
+        description: 'submit: release over a 7-day phased release once approved'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -14,7 +31,7 @@ concurrency:
 
 jobs:
   submit:
-    name: Submit for App Review
+    name: App Store · ${{ inputs.action }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     environment: production
@@ -33,5 +50,16 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/asc"
           "$RUNNER_TEMP/asc/bin/pip" install --quiet --disable-pip-version-check "pyjwt[crypto]"
           echo "$RUNNER_TEMP/asc/bin" >> "$GITHUB_PATH"
+      - name: Versions (before)
+        run: python scripts/ci/asc.py status | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Submit the editable version
-        run: python scripts/ci/asc.py submit
+        if: inputs.action == 'submit'
+        env:
+          BUILD: ${{ inputs.build }}
+          PHASED: ${{ inputs.phased && '--phased' || '' }}
+        run: python scripts/ci/asc.py submit ${BUILD:+--build "$BUILD"} $PHASED
+      - name: Phased release
+        if: inputs.action == 'pause' || inputs.action == 'resume' || inputs.action == 'complete'
+        env:
+          STATE: ${{ inputs.action == 'pause' && 'PAUSED' || inputs.action == 'resume' && 'ACTIVE' || 'COMPLETE' }}
+        run: python scripts/ci/asc.py phased --state "$STATE"

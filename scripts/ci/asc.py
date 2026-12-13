@@ -9,9 +9,17 @@ App Store Connect automation for CI (App Store Connect API, no fastlane).
         Wait for processing, point the App Store version at this build and set release notes;
         with --submit also submit it for App Review (released automatically after approval).
 
-    asc.py submit
+    asc.py submit [--build 57] [--phased]
         Submit the editable App Store version (with the build already attached to it) for App Review;
         released automatically after approval. For a version a release run prepared without --submit.
+        --build refuses unless that exact build is the attached one (the weekly maintenance run submits only the
+        build it proved); --phased releases it over Apple's 7-day phased release instead of to everyone at once.
+
+    asc.py status
+        Read only: the newest App Store versions with their state, attached build and phased release.
+
+    asc.py phased --state PAUSED|ACTIVE|COMPLETE
+        Pause, resume or complete the phased release of the version on sale (the run pauses it on a crash spike).
 
     asc.py metadata [--store store] [--locale en-US] [--version 2.0] [--dry-run]
         Validate the listing text in store/<locale>/ and set it on the editable App Store version:
@@ -191,7 +199,8 @@ def release(args, app):
 
 
 def submit(args, app):
-    """Submit the editable version as it is (its attached build, listing and review notes)."""
+    """Submit the editable version as it is (its attached build, listing and review notes); with --build only when
+    that build is the attached one; with --phased over a phased release."""
     versions = must('GET', f'/v1/apps/{app}/appStoreVersions',
                     {'filter[platform]': 'IOS', 'filter[appVersionState]': EDITABLE_STATES})['data']
     if not versions:
@@ -201,7 +210,60 @@ def submit(args, app):
     build = must('GET', f'/v1/appStoreVersions/{version_id}/build')['data']
     if not build:
         sys.exit(f'App Store version {label} has no build attached yet; run the release first.')
-    submit_version(app, version_id, f'{label} (build {build["attributes"].get("version")})')
+    attached = str(build['attributes'].get('version'))
+    if args.build and attached != str(args.build):
+        sys.exit(f'App Store version {label} has build {attached} attached, not {args.build}: nothing submitted '
+                 '(submit only the build that was proven).')
+    if args.phased:
+        ensure_phased(version_id)
+    submit_version(app, version_id, f'{label} (build {attached})')
+
+
+def phased_release(version_id):
+    """The version's phased release ({id, state}) or None."""
+    status, data = call('GET', f'/v1/appStoreVersions/{version_id}/appStoreVersionPhasedRelease')
+    row = data.get('data') if status < 300 else None
+    return {'id': row['id'], 'state': row['attributes'].get('phasedReleaseState')} if row else None
+
+
+def ensure_phased(version_id):
+    """Release the version over Apple's 7-day phased release (1, 2, 5, 10, 20, 50, 100 %) once approved."""
+    if phased_release(version_id):
+        print('Phased release already set on this version.')
+        return
+    must('POST', '/v1/appStoreVersionPhasedReleases', body={'data': {
+        'type': 'appStoreVersionPhasedReleases', 'attributes': {'phasedReleaseState': 'INACTIVE'},
+        'relationships': {'appStoreVersion': {'data': {'type': 'appStoreVersions', 'id': version_id}}}}})
+    print('Phased release set: it starts when the version is released after approval.')
+
+
+def status_report(args, app):
+    """Read only: the newest versions with their state, attached build and phased release."""
+    versions = must('GET', f'/v1/apps/{app}/appStoreVersions', {'filter[platform]': 'IOS', 'limit': 4})['data']
+    for v in versions:
+        build = must('GET', f'/v1/appStoreVersions/{v["id"]}/build')['data']
+        phased = phased_release(v['id'])
+        print(f'{v["attributes"]["versionString"]:>10}  {v["attributes"]["appVersionState"]:<28} '
+              f'build {build["attributes"].get("version") if build else "-":<6} '
+              f'phased {phased["state"] if phased else "-"}')
+
+
+def phased(args, app):
+    """Pause, resume or complete the phased release of the version on sale."""
+    if args.state not in ('PAUSED', 'ACTIVE', 'COMPLETE'):
+        sys.exit('phased needs --state PAUSED, ACTIVE or COMPLETE')
+    versions = must('GET', f'/v1/apps/{app}/appStoreVersions',
+                    {'filter[platform]': 'IOS', 'filter[appVersionState]': 'READY_FOR_DISTRIBUTION,READY_FOR_SALE',
+                     'limit': 1})['data']
+    if not versions:
+        sys.exit('No version on sale.')
+    release_row = phased_release(versions[0]['id'])
+    if not release_row:
+        sys.exit(f'{versions[0]["attributes"]["versionString"]} has no phased release.')
+    must('PATCH', f'/v1/appStoreVersionPhasedReleases/{release_row["id"]}', body={'data': {
+        'type': 'appStoreVersionPhasedReleases', 'id': release_row['id'],
+        'attributes': {'phasedReleaseState': args.state}}})
+    print(f'{versions[0]["attributes"]["versionString"]}: phased release {release_row["state"]} -> {args.state}')
 
 
 # The App Clip card (default App Clip experience): a version that ships the App Clip can only be reviewed with
@@ -762,7 +824,10 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == 'check':
         return check()
     parser = argparse.ArgumentParser()
-    parser.add_argument('command', choices=['testflight', 'release', 'submit', 'metadata', 'screenshots', 'clip-experience'])
+    parser.add_argument('command', choices=['testflight', 'release', 'submit', 'metadata', 'screenshots', 'clip-experience',
+                                            'status', 'phased'])
+    parser.add_argument('--phased', action='store_true', help='submit: release over a phased release once approved')
+    parser.add_argument('--state', default='', help='phased: PAUSED, ACTIVE or COMPLETE')
     parser.add_argument('--submit', action='store_true',
                         help='release: also submit for App Review (default: prepare the version only)')
     parser.add_argument('--version', default='',
@@ -787,7 +852,7 @@ def main():
         args.plan = screenshot_plan(args.dir)  # validate sizes before touching anything
     app = app_id(os.environ.get('ASC_BUNDLE_ID', 'com.arcu.Attnd'))
     {'testflight': testflight, 'release': release, 'submit': submit, 'metadata': metadata, 'screenshots': screenshots,
-     'clip-experience': clip_experience}[args.command](args, app)
+     'clip-experience': clip_experience, 'status': status_report, 'phased': phased}[args.command](args, app)
 
 
 if __name__ == '__main__':

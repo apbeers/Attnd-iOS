@@ -11,7 +11,6 @@ owns:
   - "Attnd/PrivacyInfo.xcprivacy"
   - "VERSION"
   - ".gitignore"
-  - ".github/dependabot.yml"
 shared:
   - system/overview.md
 ---
@@ -20,6 +19,8 @@ shared:
 ## Dependency Policy
 
 **Apple frameworks only; no third-party packages.** No SPM, CocoaPods or Carthage dependencies, no Firebase. Push uses APNs directly via `UIApplication` / `UserNotifications`.
+
+The Xcode version and GitHub Actions are upgraded by attnd-web's weekly maintenance run (`docs/ops/weekly-maintenance.md`); there is no .github/dependabot.yml (no Dependabot version updates). Dependabot security alerts still apply.
 
 ## Tech Stack
 

@@ -13,7 +13,7 @@ owns:
 
 ## Store listing (`store-text.yml`, `store-screenshots.yml`)
 
-App Store text and screenshots are generated and set on the **editable** App Store version (e.g. "1.1 Prepare for Submission"); nothing goes live until that version is submitted (`ios.yml` on `main` prepares it; `app-review.yml`, the release run's `submit_for_review` input or the owner in App Store Connect submits it).
+App Store text and screenshots are generated and set on the **editable** App Store version (e.g. "1.1 Prepare for Submission"); nothing goes live until that version is submitted (`ios.yml` on `main` prepares it; `app-review.yml`, the release run's `submit_for_review` input or the owner in App Store Connect submits it). `asc.py` also runs the release side (submit, phased release, the `vitals` crash brake and the hotfix path): [CI](ci.md).
 
 Three **manual-only** workflows (they never run with normal builds), plus the release:
 

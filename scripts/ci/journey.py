@@ -860,7 +860,15 @@ def live_check(J, m, late=False):
             # for 6 min and built for 6, then found one live item already cancelled). Like a late console step it
             # can't be seen as it happened; the urgent one and offline are still checked (state).
             facts['late'] = True
+            if step == 'live.setup':
+                J.live_unhearted = True
             raise Skip('late: the web made this live change before this phone was ready')
+        if step in ('live.item_move', 'live.item_cancel') and getattr(J, 'live_unhearted', False):
+            # live.setup came before this phone was ready, so it never hearted the live items, and My schedule's
+            # organizer changes (only for hearted items) can't show them (journey 49383002467: setup late, then
+            # both checks failed on an empty list). The item's own state is the console checks' business.
+            facts['late'] = True
+            raise Skip('live.setup was late: the live items were never hearted on this phone')
         if step == 'live.offline':
             if not J.offline:
                 raise Skip('the web finished the offline step before this phone went offline')

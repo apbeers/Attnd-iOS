@@ -13,6 +13,12 @@ final class MyScheduleTests: XCTestCase {
     private let now = PlannerFixture.now  // Sat 10:00 AM
     private let zone = PlannerFixture.chicago
 
+    /// API-038: the shared empty-state copy (Android `MyScheduleText.EMPTY`), word for word.
+    func testEmptyStateIsTheHeartHint() {
+        XCTAssertEqual(MyScheduleTitle.empty, "Tap the heart on any item or place to add it to your schedule.")
+        XCTAssertTrue(MySchedule().isEmpty)
+    }
+
     func testMigrationFromLikesAndPlan() {
         let plan = AssistantFixture.plan
         let migrated = MySchedule.migrate(heartedItems: [101, 114], heartedLocations: [6], plan: plan)

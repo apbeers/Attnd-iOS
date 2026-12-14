@@ -148,6 +148,7 @@ private struct HomeScreen: View {
                 columns(sections)
             }
         }
+        .environment(\.isHomeScreen, true)
     }
 
     /// The section at the top of the list, kept across fold / unfold / tabletop (the scroll view
@@ -211,6 +212,8 @@ struct ScreenComponentView: View {
     var subject: ScreenSubject? = nil
 
     @Environment(AppState.self) private var appState
+    /// Home (not a chat answer): its About card is collapsed first (API-035).
+    @Environment(\.isHomeScreen) private var isHomeScreen
 
     private var section: Component { component }
 
@@ -284,11 +287,13 @@ struct ScreenComponentView: View {
         case "links":
             switch component.screen ?? .home {
             case .itemDetail:
-                if let context = detailItem?.context { ContextLinksSection(links: context.links, title: section.title) }
+                if let item = detailItem, let context = item.context {
+                    ContextLinksSection(links: context.links, target: .scheduleItem(item.id), title: section.title)
+                }
             case .placeDetail:
-                if let location = detailPlace { PlaceLinks(links: location.context?.links ?? [], website: location.website) }
+                if let location = detailPlace { PlaceLinks(location: location) }
             case .eventInfo:
-                ContextLinksSection(links: detailEvent?.context?.links ?? [], title: section.title)
+                ContextLinksSection(links: detailEvent?.context?.links ?? [], target: .event, title: section.title)
             default:
                 links
             }
@@ -326,7 +331,9 @@ struct ScreenComponentView: View {
             }
         case "performers":
             if component.screen == .itemDetail {
-                if let context = detailItem?.context { PerformersSection(performers: context.performers, title: section.title) }
+                if let item = detailItem, let context = item.context {
+                    PerformersSection(performers: context.performers, itemId: item.id, title: section.title)
+                }
             } else {
                 performers
             }
@@ -468,9 +475,13 @@ struct ScreenComponentView: View {
                         if !performer.bio.isEmpty {
                             Text(performer.bio).font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
                         }
-                        if let url = performer.appleMusicURL {
-                            ListenOnAppleMusicButton(url: url, artist: performer.name)
+                        if let link = performer.appleMusicLink {
+                            ListenOnAppleMusicButton(link: link, artist: performer.name, target: .performer(scheduleItem: item.id))
                                 .padding(.top, 2)
+                        }
+                        ForEach(performer.links, id: \.url) { link in
+                            LinkRow(link: link, target: .performer(scheduleItem: item.id))
+                                .font(.subheadline)
                         }
                     }
                 }
@@ -617,9 +628,13 @@ struct ScreenComponentView: View {
 
     @ViewBuilder
     private var about: some View {
-        let event = appState.currentEvent
-        let text = AboutText.merged(description: event?.description ?? "", about: event?.context?.about)
-        textCard(section.title ?? "About", text)
+        if isHomeScreen {
+            HomeAboutCard(title: section.title ?? "About")
+        } else {
+            let event = appState.currentEvent
+            let text = AboutText.merged(description: event?.description ?? "", about: event?.context?.about)
+            textCard(section.title ?? "About", text)
+        }
     }
 
     @ViewBuilder
@@ -629,9 +644,7 @@ struct ScreenComponentView: View {
             VStack(alignment: .leading, spacing: 8) {
                 BlockTitle(title: section.title ?? "Links")
                 ForEach(entries, id: \.url) { link in
-                    Link(destination: link.url) {
-                        Label(link.title, systemImage: "safari")
-                    }
+                    LinkRow(link: link, target: .event)
                 }
             }
             .blockCardBackground()
@@ -653,6 +666,84 @@ struct ScreenComponentView: View {
 
 }
 
+// MARK: - Home's About (API-035, API-036)
+
+extension EnvironmentValues {
+    /// Drawn on Home (not in a chat answer).
+    @Entry var isHomeScreen = false
+}
+
+/// Home's About card: collapsed, `event.about_summary` and **Show more** (VoiceOver "Show the full About
+/// text"); expanded, the full merged About text exactly and **Show less**; no button when they are the
+/// same. Without a summary (older servers) the full text cut to 4 lines, with the buttons once it is cut.
+/// Expanded per event, for this launch. Then the event's links (when Home has no `links` section of its
+/// own) and "Organizer & sponsors" (API-036).
+struct HomeAboutCard: View {
+    let title: String
+
+    @Environment(AppState.self) private var appState
+    @State private var fullHeight: CGFloat = 0
+    @State private var shownHeight: CGFloat = 0
+
+    var body: some View {
+        if let event = appState.currentEvent {
+            let display = AboutCardText.display(summary: event.aboutSummary,
+                                                full: AboutText.merged(description: event.description, about: event.context?.about))
+            let parties = event.context?.involved ?? []
+            let homeHasLinks = appState.layoutSections(.home).contains { $0.type == "links" }
+            let links = homeHasLinks ? [] : (event.context?.links ?? [])
+            if display != nil || !parties.isEmpty || !links.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    BlockTitle(title: title)
+                    if let display { text(display, eventId: event.id) }
+                    ForEach(links, id: \.url) { link in
+                        LinkRow(link: link, target: .event)
+                    }
+                    InvolvedList(parties: parties)
+                        .padding(.top, parties.isEmpty ? 0 : 4)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .blockCardBackground()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func text(_ display: AboutCardText.Display, eventId: Int) -> some View {
+        let expanded = appState.expandedAbout.contains(eventId)
+        Text(expanded ? display.full : display.collapsed)
+            .font(.body)
+            .lineLimit(expanded ? nil : display.lineLimit)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shownHeight = $0 }
+            .background(alignment: .topLeading) {
+                // The whole text's height, to know whether 4 lines cut it (no summary).
+                if display.lineLimit != nil {
+                    Text(display.full)
+                        .font(.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .hidden()
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fullHeight = $0 }
+                        .accessibilityHidden(true)
+                }
+            }
+        let isCut = display.lineLimit == nil || fullHeight > shownHeight + 1
+        if display.toggles && (expanded || isCut) {
+            Button {
+                withAnimation(.snappy) {
+                    if expanded { appState.expandedAbout.remove(eventId) } else { appState.expandedAbout.insert(eventId) }
+                }
+            } label: {
+                Text(expanded ? AboutCardText.showLess : AboutCardText.showMore)
+                    .font(.subheadline.weight(.semibold))
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(expanded ? AboutCardText.showLess : AboutCardText.showMoreLabel)
+        }
+    }
+}
+
 // MARK: - Up next in my schedule
 
 /// Home's "Up next in my schedule" (and the chat's `my_schedule`): the next 3–5 upcoming
@@ -671,9 +762,8 @@ struct MyScheduleUpNext: View {
         VStack(alignment: .leading, spacing: 8) {
             BlockTitle(title: title ?? "Up Next in My Schedule")
             if rows.isEmpty {
-                Label(MyScheduleText.empty, systemImage: "calendar.badge.plus")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                MyScheduleHeartHint()
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .blockCardBackground()
             } else {
                 CarouselRow(items: rows, id: \.id) { row in
@@ -756,9 +846,7 @@ struct MyScheduleDay: View {
             } else if let bundle = appState.currentBundle {
                 let rows = dayRows(bundle)
                 if rows.isEmpty {
-                    Label(MyScheduleText.empty, systemImage: "calendar.badge.plus")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    MyScheduleHeartHint()
                 } else {
                     ForEach(rows) { row in
                         rowView(row)

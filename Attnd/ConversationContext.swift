@@ -19,8 +19,35 @@ struct ConversationContext: Hashable, Sendable {
     var focus: EntityRef? = nil
     /// The last action's name ("schedule_add").
     var lastAction: String? = nil
+    /// API-037 (`assistant-open.md`): the item, place or update the chat was opened with. While set it is
+    /// the focus and first in `shown`; nil for a tab, after the chip's close button, and after a turn whose
+    /// answer is about another entity. `focus` / `shown` keep what the turns showed, so dropping it falls
+    /// back to them. Not stored: it belongs to one opening of the chat (the controller keeps it).
+    var opened: EntityRef? = nil
 
-    var isEmpty: Bool { shown.isEmpty && focus == nil }
+    var isEmpty: Bool { shown.isEmpty && focus == nil && opened == nil }
+
+    /// What "it" means now: the open entity while there is one, else the last turn's focus.
+    var currentFocus: EntityRef? { opened ?? focus }
+
+    /// The remembered entities, the open one first.
+    var currentShown: [EntityRef] {
+        guard let opened else { return shown }
+        return Array(([opened] + shown.filter { $0 != opened }).prefix(Self.maxShown))
+    }
+
+    // MARK: Opening (API-037)
+
+    /// The chat was opened with `ref` (an item, place or update) or from a tab (nil: no focus, and an
+    /// older open focus goes).
+    mutating func open(_ ref: EntityRef?) {
+        opened = ref
+    }
+
+    /// The chip's close button: back to what the turns showed.
+    mutating func dropOpened() {
+        opened = nil
+    }
 
     // MARK: Recording
 
@@ -37,6 +64,8 @@ struct ConversationContext: Hashable, Sendable {
             focus = first
         }
         if let action = turn.actions.first { lastAction = action.name.key }
+        // An answer about another entity ends the open focus (the chip goes away by itself).
+        if let opened, let turnFocus = acted ?? refs.first, turnFocus != opened { self.opened = nil }
     }
 
     /// The entities a block shows, in order (cards, lists, timelines, pins, chips' targets).
@@ -78,10 +107,11 @@ struct ConversationContext: Hashable, Sendable {
     /// The entities `phrase` refers to (of `kinds`), nil when it isn't a reference to what was shown.
     func resolve(_ phrase: String, kinds: Set<RefKind>, _ bundle: EventBundle) -> [EntityRef]? {
         let text = AssistantRouter.command(phrase)
-        guard !text.isEmpty, !shown.isEmpty || focus != nil else { return nil }
+        let shown = currentShown
+        guard !text.isEmpty, !shown.isEmpty || currentFocus != nil else { return nil }
         let candidates = shown.filter { kinds.contains($0.kind) && $0.exists(bundle) }
         if Self.singular.contains(text) {
-            if let focus, kinds.contains(focus.kind), focus.exists(bundle) { return [focus] }
+            if let focus = currentFocus, kinds.contains(focus.kind), focus.exists(bundle) { return [focus] }
             return candidates.first.map { [$0] }
         }
         if Self.plural.contains(text) {

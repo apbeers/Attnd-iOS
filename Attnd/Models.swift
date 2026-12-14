@@ -47,6 +47,9 @@ struct Event: Identifiable, Hashable, Sendable {
     var context: EventContext? = nil
     /// API-023: the event's own colours (light / dark), nil without a theme (then `accent_color`).
     var theme: EventTheme? = nil
+    /// API-035 (`bundle/` only): a short summary of the About text for Home's collapsed About card; nil when
+    /// missing (older servers), null or blank.
+    var aboutSummary: String? = nil
 
     /// The event's own time zone. All event times are displayed in it.
     var timeZone: TimeZone {
@@ -72,6 +75,7 @@ extension Event: Decodable {
         case websiteUrl = "website_url"
         case theme
         case context
+        case aboutSummary = "about_summary"
     }
 
     init(from decoder: Decoder) throws {
@@ -99,6 +103,7 @@ extension Event: Decodable {
         websiteUrl = c.httpsURL(.websiteUrl)
         context = c.lenient(EventContext.self, .context).flatMap { $0.isEmpty ? nil : $0 }
         theme = c.lenient(EventTheme.self, .theme).flatMap { $0.isEmpty ? nil : $0 }
+        aboutSummary = c.nonEmptyString(.aboutSummary)
     }
 }
 
@@ -214,6 +219,8 @@ struct Location: Identifiable, Hashable, Sendable {
     var description: String = ""
     var category: String? = nil
     var website: URL? = nil
+    /// `website` exactly as sent (what API-036 `link_tap` hashes).
+    var websiteRaw: String = ""
     var imageUrl: URL? = nil
     /// API-022 / API-031: who the automatically found photo is by ("Photo: Google Maps" for a
     /// live Google photo); nil for the organizer's own images.
@@ -249,6 +256,7 @@ extension Location: Decodable {
         description = c.lenient(String.self, .description) ?? ""
         category = c.nonEmptyString(.category)
         website = c.url(.website)
+        websiteRaw = c.nonEmptyString(.website) ?? ""
         imageUrl = c.url(.imageUrl)
         imageCredit = c.nonEmptyString(.imageCredit)
         imageAttributionUrl = c.httpsURL(.imageAttributionUrl)
@@ -785,6 +793,8 @@ enum UsageMetric: String, Hashable, Sendable, CaseIterable {
     case locationUnheart = "location_unheart"
     case scheduleItemHeart = "schedule_item_heart"
     case scheduleItemUnheart = "schedule_item_unheart"
+    // API-036: an attendee opened a link (detail `<target>.<sha256 8>`, `LinkTap.detail`).
+    case linkTap = "link_tap"
     // API-014: anonymous performance counts (detail = bucket, `PerfBucket`), recorded through
     // `PerfMetrics` and sent with the joined event's batch (or the next one).
     case perfLaunchCold = "perf_launch_cold"
@@ -1033,10 +1043,17 @@ struct Coordinate: Hashable, Sendable {
 struct ContextLink: Hashable, Sendable {
     var title: String
     var url: URL
+    /// API-036: what the link is (from its host, server side); unknown or missing → `website`.
+    var kind: LinkKind = .website
+    /// The URL exactly as the bundle sent it (trimmed): what `link_tap` hashes.
+    var raw: String = ""
+
+    /// `raw`, else the parsed URL's text.
+    var sent: String { raw.isEmpty ? url.absoluteString : raw }
 }
 
 extension ContextLink: Decodable {
-    private enum CodingKeys: String, CodingKey { case title, url }
+    private enum CodingKeys: String, CodingKey { case title, url, kind }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -1044,7 +1061,52 @@ extension ContextLink: Decodable {
             throw DecodingError.dataCorruptedError(forKey: .url, in: c, debugDescription: "not an https URL")
         }
         self.url = url
-        title = c.nonEmptyString(.title) ?? url.host ?? url.absoluteString
+        raw = c.nonEmptyString(.url) ?? url.absoluteString
+        kind = LinkKind(wire: c.nonEmptyString(.kind))
+        title = c.nonEmptyString(.title) ?? kind.defaultTitle ?? url.host ?? url.absoluteString
+    }
+}
+
+/// API-036: someone involved in the event (the organizer, a sponsor, a partner…), from
+/// `event.context.involved` (≤ 20): their name, role, a note and their links.
+struct InvolvedParty: Hashable, Sendable {
+    enum Role: String, Hashable, Sendable, CaseIterable {
+        case organizer, sponsor, partner, presenter, vendor, other
+
+        /// "Organizer", "Sponsor"…; nil for `other` (no label).
+        var label: String? {
+            switch self {
+            case .organizer: return "Organizer"
+            case .sponsor: return "Sponsor"
+            case .partner: return "Partner"
+            case .presenter: return "Presenter"
+            case .vendor: return "Vendor"
+            case .other: return nil
+            }
+        }
+    }
+
+    var name: String
+    var role: Role = .other
+    var note: String = ""
+    var links: [ContextLink] = []
+
+    static let maxCount = 20
+    static let maxLinks = 5
+}
+
+extension InvolvedParty: Decodable {
+    private enum CodingKeys: String, CodingKey { case name, role, note, links }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let name = c.nonEmptyString(.name) else {
+            throw DecodingError.dataCorruptedError(forKey: .name, in: c, debugDescription: "involved party without a name")
+        }
+        self.name = name
+        role = c.nonEmptyString(.role).flatMap { Role(rawValue: $0.lowercased()) } ?? .other
+        note = c.nonEmptyString(.note) ?? ""
+        links = Array(c.lossyArray(ContextLink.self, .links).prefix(Self.maxLinks))
     }
 }
 
@@ -1148,13 +1210,15 @@ struct EventContext: Hashable, Sendable {
     var gettingThere: String = ""
     var weatherPlan: String = ""
     var links: [ContextLink] = []
+    /// API-036: the organizer, sponsors, partners… (≤ 20); empty on older servers.
+    var involved: [InvolvedParty] = []
 
     var isEmpty: Bool { self == EventContext() }
 }
 
 extension EventContext: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case about, faq, amenities, accessibility, policies, links
+        case about, faq, amenities, accessibility, policies, links, involved
         case gettingThere = "getting_there"
         case weatherPlan = "weather_plan"
     }
@@ -1169,6 +1233,7 @@ extension EventContext: Decodable {
         gettingThere = c.nonEmptyString(.gettingThere) ?? ""
         weatherPlan = c.nonEmptyString(.weatherPlan) ?? ""
         links = c.lossyArray(ContextLink.self, .links)
+        involved = Array(c.lossyArray(InvolvedParty.self, .involved).prefix(InvolvedParty.maxCount))
     }
 }
 
@@ -1231,10 +1296,14 @@ struct Performer: Hashable, Sendable {
     /// API-030: the performer's artist page in Apple Music (`https://music.apple.com/…`), only
     /// when the server sent one; anything else (http, another host) is ignored.
     var appleMusicURL: URL? = nil
+    /// API-036: the performer's own site and profiles (≤ 5); empty on older servers.
+    var links: [ContextLink] = []
+    /// `apple_music_url` exactly as sent (what `link_tap` hashes).
+    var appleMusicRaw: String = ""
 }
 
 extension Performer: Decodable {
-    private enum CodingKeys: String, CodingKey { case name, bio, genres, appleMusicUrl = "apple_music_url" }
+    private enum CodingKeys: String, CodingKey { case name, bio, genres, links, appleMusicUrl = "apple_music_url" }
 
     /// Only an absolute https link to Apple Music (music.apple.com or a subdomain).
     static func appleMusicLink(_ url: URL?) -> URL? {
@@ -1254,6 +1323,8 @@ extension Performer: Decodable {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         appleMusicURL = Self.appleMusicLink(c.httpsURL(.appleMusicUrl))
+        if appleMusicURL != nil { appleMusicRaw = c.nonEmptyString(.appleMusicUrl) ?? "" }
+        links = Array(c.lossyArray(ContextLink.self, .links).prefix(5))
     }
 }
 

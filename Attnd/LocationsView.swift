@@ -777,6 +777,8 @@ struct LocationDetailView: View {
         }
         // Counted for every route here: the list, a map pin, a schedule item (API-005).
         .task(id: location.id) { appState.track(.locationView, id: location.id) }
+        // API-037: open for Ask Attnd while shown (beside the list on a wide window too).
+        .tracksOpenDetail(EntityRef(kind: .location, id: location.id))
         .usesUserLocation(heading: true)
     }
 

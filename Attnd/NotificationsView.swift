@@ -16,6 +16,9 @@ struct NotificationsView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.scenePhase) private var scenePhase
     @State private var highlightedId: Int?
+    /// API-037: the update jumped to (a link, a push, search) counts as open for Ask Attnd while
+    /// this list stays on screen.
+    @State private var jumpedId: Int?
     /// On screen: what it lists counts as seen (the tab's unread badge and the banner clear).
     @State private var isVisible = false
 
@@ -83,7 +86,11 @@ struct NotificationsView: View {
             isVisible = true
             appState.markUpdatesSeen()
         }
-        .onDisappear { isVisible = false }
+        .onDisappear {
+            isVisible = false
+            if let jumpedId { appState.detailDisappeared(EntityRef(kind: .update, id: jumpedId)) }
+            jumpedId = nil
+        }
         .onChange(of: appState.notifications) {
             if isVisible, scenePhase == .active { appState.markUpdatesSeen() }
         }
@@ -117,6 +124,9 @@ struct NotificationsView: View {
     /// Scrolls `id` to the middle and highlights it for a moment.
     private func show(_ id: Int, proxy: ScrollViewProxy) {
         highlightedId = id
+        if let jumpedId { appState.detailDisappeared(EntityRef(kind: .update, id: jumpedId)) }
+        jumpedId = id
+        appState.detailAppeared(EntityRef(kind: .update, id: id))
         Task { @MainActor in
             // Let the list lay out first (the tab may have just been created).
             try? await Task.sleep(for: .milliseconds(150))

@@ -249,6 +249,9 @@ struct MapView: View {
         }
         // Linked panes: a pin tapped here scrolls the schedule pane to that place's next set (not
         // when the pane's own pick moved the selection).
+        // API-037: an open pin card counts as the place for Ask Attnd.
+        .onChange(of: ui.selectedLocationId, initial: true) { _, id in appState.mapPinCard = id }
+        .onDisappear { appState.mapPinCard = nil }
         .onChange(of: ui.selectedLocationId) { _, id in
             if let picked = ui.paneItemId, appState.schedule.first(where: { $0.id == picked })?.locationId == id { return }
             ui.paneScrollLocationId = id

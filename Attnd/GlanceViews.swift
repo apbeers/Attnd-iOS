@@ -464,10 +464,26 @@ enum MyScheduleText {
     static let inSchedule = "In my schedule"
     static let remove = "Remove from My Schedule"
     static let savedPlaces = "Saved Places"
-    static let empty = "Add things to your schedule to see them here"
+    static let empty = MyScheduleTitle.empty
 
     static func reminder(_ minutes: Int) -> String {
         minutes == 0 ? "Off" : minutes == 60 ? "1 hour before" : "\(minutes) min before"
+    }
+}
+
+/// API-038: My schedule's empty state: an outline heart in the accent colour and "Tap the heart on any
+/// item or place to add it to your schedule."
+struct MyScheduleHeartHint: View {
+    var body: some View {
+        Label {
+            Text(MyScheduleText.empty)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "heart")
+                .foregroundStyle(.tint)
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
     }
 }
 

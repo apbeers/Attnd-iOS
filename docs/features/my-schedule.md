@@ -68,12 +68,14 @@ the current bundle when there is one; saved and flushed at once, then `PlanStore
 - **Schedule tab** (`ScheduleView.swift`): `MyScheduleSection` (ended rows at 0.5 opacity; `OrganizerChangeRow` with
   `exclamationmark.circle.fill` in orange; Find Another calls `assistant.proposeSwap(itemId)`), shown when
   `scheduleTabLayout?.showsMySchedule` (default on), not in the map's linked pane, not while searching or filtering by
-  place; then the organizer's featured items (API-027), then the schedule.
+  place; while My schedule is entirely empty (no items, no saved places) one row with the same heart hint takes its
+  place (API-038); then the organizer's featured items (API-027), then the schedule.
 - **Share**: the section header's Share button (`qrcode`) opens "Share My Schedule": `ShareCard` with
   `assistant.shareLink("schedule")` (title "My schedule at <event>", subtitle "N items, read-only. Friends can use it
   or merge it with theirs."), logged by `assistant.logShare`.
 - **Home** (`MyScheduleUpNext` in `ScreenLayoutViews.swift`, a `CarouselRow` of `ItemCard` / `PlaceCard`; empty
-  state with `calendar.badge.plus`): the saved places row opens `HeartedListRoute(savedPlacesOnly: true)`; an item or
+  state `MyScheduleHeartHint`: an outline `heart` in the accent colour and "Tap the heart on any item or place to add
+  it to your schedule.", API-038, also in the chat's Your Day): the saved places row opens `HeartedListRoute(savedPlacesOnly: true)`; an item or
   place dragged onto it from the other pane of an unfolded Duo is added with Undo. The Home header is plain text, no
   card (event name + "Sat Nov 21 · Panther Island, Fort Worth", `HomeHeaderText`; the code stays in Options); the
   urgent card is compact (title + time, one line of body) and swipes away sideways (`dismissUrgentWithUndo`: the

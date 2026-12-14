@@ -1293,17 +1293,46 @@ final class AppState {
 
     /// Opens the plan page (a full-screen cover over the tabs; no-op without the on-device model).
     /// A sheet that is shown closes first; the cover follows once it has gone.
-    func openPlanPage() {
+    /// `fromButton`: the floating Ask Attnd button, which records what is open (API-037).
+    func openPlanPage(fromButton: Bool = false) {
         guard Self.modelReady, currentEvent != nil else { return }
+        let open = fromButton ? assistantOpenContext : nil
         guard presentedSheet != nil else {
-            assistant.openPage()
+            assistant.openPage(from: open)
             return
         }
         presentedSheet = nil
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(450))
-            self.assistant.openPage()
+            self.assistant.openPage(from: open)
         }
+    }
+
+    /// API-035: events whose Home About card is expanded (per launch, not stored).
+    var expandedAbout: Set<Int> = []
+
+    // MARK: - What's open (API-037)
+
+    /// Item / place / update details on screen, in the order they appeared (a detail beside the list on
+    /// a wide window counts). Details register themselves (`tracksOpenDetail`).
+    @ObservationIgnored private var visibleDetails: [EntityRef] = []
+    /// The map's selected pin while its card shows (Map tab).
+    @ObservationIgnored var mapPinCard: Int?
+
+    func detailAppeared(_ ref: EntityRef) {
+        visibleDetails.append(ref)
+    }
+
+    func detailDisappeared(_ ref: EntityRef) {
+        if let index = visibleDetails.lastIndex(of: ref) { visibleDetails.remove(at: index) }
+    }
+
+    /// What the floating button opens the chat from: the newest detail on screen, else the map's open
+    /// pin card, else the selected tab (Options while its sheet shows).
+    var assistantOpenContext: AssistantOpenContext {
+        let tab = presentedSheet == .options ? "options" : selectedTab.rawValue
+        return AssistantOpenContext.of(visible: visibleDetails, mapPin: selectedTab == .map && presentedSheet == nil ? mapPinCard : nil,
+                                       tab: tab, currentBundle)
     }
 
     /// "Show on Map" in a location's detail: the Map tab, focused on that pin (any sheet closes).
@@ -2125,6 +2154,17 @@ final class AppState {
             break
         }
         usage.record(metric, detail: detail, eventId: eventId)
+    }
+
+    /// API-036: an attendee opened a link: usage `link_tap` (`<target>.<sha256 8>` of the URL as sent) and
+    /// `ui.link_tap` (target, kind, id, host; never the full URL). The view opens it.
+    func linkTapped(_ link: ContextLink, target: LinkTarget) {
+        var fields: LogFields = [:]
+        for (key, value) in LinkTap.logFields(target, kind: link.kind, url: link.sent) {
+            fields[key] = key == "id" ? (Int(value).map(LogValue.int) ?? .string(value)) : .string(value)
+        }
+        AppLog.info(.uiLinkTap, "Link tap", fields)
+        track(.linkTap, detail: LinkTap.detail(target, url: link.sent))
     }
 
     /// `track(.locationView, id: location.id)`

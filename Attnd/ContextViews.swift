@@ -11,7 +11,10 @@
 //   - `EventInfoView` (List sections): `EventFAQSection`, `EventAmenitiesSection`,
 //     `ContextTextSection` (getting there, accessibility, policies, weather plan),
 //     `ContextLinksSection`.
-// All from the bundle on disk, so offline too. Links open in the browser (`Link`), https only.
+// All from the bundle on disk, so offline too. Links open in the browser, https only; since API-036
+// every link is a `LinkRow` (icon by kind, title) that counts usage `link_tap` and logs `ui.link_tap`,
+// performers show their own links, and the event's info page and Home's About end with
+// "Organizer & sponsors" (`InvolvedSection`, `InvolvedList`).
 
 import SwiftUI
 
@@ -25,13 +28,15 @@ private struct ContextFact: Hashable {
 
 struct PerformersSection: View {
     let performers: [Performer]
+    /// The schedule item (their links' taps count for it).
+    let itemId: Int
     var title: String? = nil
 
     var body: some View {
         if !performers.isEmpty {
             Section(title ?? (performers.count == 1 ? "Performer" : "Performers")) {
                 ForEach(performers, id: \.self) { performer in
-                    PerformerRow(performer: performer)
+                    PerformerRow(performer: performer, itemId: itemId)
                 }
             }
         }
@@ -65,6 +70,7 @@ struct ItemFactsSection: View {
 
 private struct PerformerRow: View {
     let performer: Performer
+    let itemId: Int
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -80,9 +86,14 @@ private struct PerformerRow: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            if let url = performer.appleMusicURL {
-                ListenOnAppleMusicButton(url: url, artist: performer.name)
+            if let link = performer.appleMusicLink {
+                ListenOnAppleMusicButton(link: link, artist: performer.name, target: .performer(scheduleItem: itemId))
                     .padding(.top, 2)
+            }
+            // API-036: the performer's own site and profiles.
+            ForEach(performer.links, id: \.url) { link in
+                LinkRow(link: link, target: .performer(scheduleItem: itemId))
+                    .font(.subheadline)
             }
         }
         .padding(.vertical, 2)
@@ -94,11 +105,19 @@ private struct PerformerRow: View {
 /// API-030 "Listen on Apple Music" (Apple's wording): opens the artist page (a universal link,
 /// so the Music app when installed, else Safari). No MusicKit, no account; nothing without a link.
 struct ListenOnAppleMusicButton: View {
-    let url: URL
+    let link: ContextLink
     var artist: String = ""
+    /// Whose link it is (API-036: the tap counts as `link_tap` for the performer's item).
+    let target: LinkTarget
+
+    @Environment(AppState.self) private var appState
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
-        Link(destination: url) {
+        Button {
+            appState.linkTapped(link, target: target)
+            openURL(link.url)
+        } label: {
             Label("Listen on Apple Music", systemImage: "music.note")
                 .font(.subheadline.weight(.semibold))
         }
@@ -110,18 +129,108 @@ struct ListenOnAppleMusicButton: View {
 
 struct ContextLinksSection: View {
     let links: [ContextLink]
+    let target: LinkTarget
     var title: String? = nil
 
     var body: some View {
         if !links.isEmpty {
             Section(title ?? "Links") {
                 ForEach(links, id: \.url) { link in
-                    Link(destination: link.url) {
-                        Label(link.title, systemImage: "safari")
-                    }
+                    LinkRow(link: link, target: target)
                 }
             }
         }
+    }
+}
+
+// MARK: - Links (API-036)
+
+/// One link: its kind's icon and its title. A tap opens it in the browser (or the network's app for a
+/// universal link), counts usage `link_tap` and logs `ui.link_tap` (`AppState.linkTapped`).
+struct LinkRow: View {
+    let link: ContextLink
+    let target: LinkTarget
+    var title: String? = nil
+
+    @Environment(AppState.self) private var appState
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Button {
+            appState.linkTapped(link, target: target)
+            openURL(link.url)
+        } label: {
+            Label(title ?? link.title, systemImage: link.kind.systemImage)
+                .multilineTextAlignment(.leading)
+        }
+        // Several in one list row (a performer, an organizer) must each be their own button.
+        .buttonStyle(.borderless)
+        .accessibilityHint("Opens \(LinkTap.host(link.sent) ?? "the link")")
+    }
+}
+
+/// "Organizer & sponsors" on the event's info page (a List section): `event.context.involved`, each with
+/// the role in small text, the note and their links. Nothing when empty.
+struct InvolvedSection: View {
+    let parties: [InvolvedParty]
+
+    var body: some View {
+        if !parties.isEmpty {
+            Section(InvolvedList.title) {
+                ForEach(parties, id: \.self) { party in
+                    InvolvedRow(party: party)
+                }
+            }
+        }
+    }
+}
+
+/// The same list inside Home's About card.
+struct InvolvedList: View {
+    static let title = "Organizer & sponsors"
+    let parties: [InvolvedParty]
+
+    var body: some View {
+        if !parties.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(Self.title)
+                    .font(.headline)
+                ForEach(parties, id: \.self) { party in
+                    InvolvedRow(party: party)
+                }
+            }
+        }
+    }
+}
+
+private struct InvolvedRow: View {
+    let party: InvolvedParty
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(party.name)
+                    .font(.subheadline.weight(.semibold))
+                if let role = party.role.label {
+                    Text(role)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            if !party.note.isEmpty {
+                Text(party.note)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(party.links, id: \.url) { link in
+                LinkRow(link: link, target: .involved)
+                    .font(.subheadline)
+            }
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -153,20 +262,21 @@ struct PlaceFactsLines: View {
     }
 }
 
-/// The place's context links, then its own website ("Visit Website").
+/// The place's own website ("Visit Website"), then its context links (API-036: each counted).
 struct PlaceLinks: View {
-    let links: [ContextLink]
-    let website: URL?
+    let location: Location
 
     var body: some View {
-        ForEach(links, id: \.url) { link in
-            Link(destination: link.url) {
-                Label(link.title, systemImage: "safari")
-            }
-            .font(.subheadline)
+        if let website = location.websiteLink {
+            LinkRow(link: website, target: .location(location.id), title: "Visit Website")
+                .font(.subheadline)
+        } else if let website = location.website {
+            // Not https: opened, not counted (the server only counts https links).
+            Link(destination: website) { Label("Visit Website", systemImage: "globe") }
+                .font(.subheadline)
         }
-        if let website {
-            Link("Visit Website", destination: website)
+        ForEach(location.context?.links ?? [], id: \.url) { link in
+            LinkRow(link: link, target: .location(location.id))
                 .font(.subheadline)
         }
     }

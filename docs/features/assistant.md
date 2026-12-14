@@ -150,6 +150,20 @@ critical questions in every run; the full router run with `ATTND_ASSISTANT_EVAL=
 `scripts/assistant_eval/` copies the shared catalogue and bundle. `AnswerReportTests` (no fixture): the reported
 text and request (API-033). See [`docs/testing.md`](../testing.md).
 
+**What's open** (API-037, attnd-web `docs/shared/assistant-open.md`; `AssistantOpenTests`): the floating button
+(`openPlanPage(fromButton: true)`) records `AppState.assistantOpenContext`: the newest item / place / update detail on
+screen (`tracksOpenDetail` on `ScheduleItemDetailView` and `LocationDetailView`, so the detail beside the list on a wide
+window counts; an update jumped to on the Updates tab), else the Map tab's open pin card (`mapPinCard`), else the tab
+(Options while its sheet shows). The item / place / update becomes `ConversationContext.opened` (the focus and first in
+`shown`; kept by the controller as `openFocus`, not stored); the router answers "when does it start" / "what time" and
+"where is it" about it first (`AssistantRouter.openTurn`: "Juniper Lane starts at 7:00 PM on Saturday at Panther Island
+Pavilion." with the item card; "Juniper Lane is at Panther Island Pavilion." with the place card) and names it in bare
+commands ("add", "remind me", "take me there": `openRewrite`); everything else resolves "it" / "this" / "they" to it.
+The chip **Asking about <name>** with its close button ("Stop asking about <name>") shows above the composer while it
+is the subject; an answer about another entity or the close button ends it. The model prompt gets the `OPEN:` line
+after NOW (≤ 160, kept when trimming) and the open item leads ITEMS. Reports send `context`; `assistant.turn` logs
+`opened`. The eval's `open.*` questions run with `opened_from`.
+
 **Schedule-only events** (API-034, the same rules and words as Android's; `AssistantRouterTests.testScheduleOnlyEvent`):
 "what's on" adds "Show the map" only when the Map tab is shown (`EventBundle.showsMapTab`); "how far is X" for a place
 without a coordinate says "X has no map location." (not "Turn on location…"); "show X on the map" needs a coordinate

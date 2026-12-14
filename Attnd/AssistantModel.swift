@@ -117,8 +117,21 @@ enum AssistantModel {
                     return Planner.itemOrder(x, y)
                 }
         }
+        // API-037: the item or place the chat was opened with leads ITEMS while it is the subject.
+        var opened: [AssistantSearch.Result] = []
+        if let ref = AssistantRouter.openFocus(ctx), let name = ref.name(ctx.bundle) {
+            switch ref.kind {
+            case .schedule:
+                let timing = ctx.bundle.scheduleItem(ref.id).flatMap { AssistantSearch.timing($0, now: ctx.now) }
+                opened = [AssistantSearch.Result(kind: .schedule, id: ref.id, title: name, score: 0, timing: timing)]
+            case .location:
+                opened = [AssistantSearch.Result(kind: .location, id: ref.id, title: name, score: 0)]
+            case .update:
+                opened = [AssistantSearch.Result(kind: .notification, id: ref.id, title: name, score: 0)]
+            }
+        }
         var seen = Set<String>()
-        return Array((timed + context(ctx.bundle, input, now: ctx.now)).filter { seen.insert("\($0.kind.rawValue):\($0.id)").inserted }.prefix(maxItems))
+        return Array((opened + timed + context(ctx.bundle, input, now: ctx.now)).filter { seen.insert("\($0.kind.rawValue):\($0.id)").inserted }.prefix(maxItems))
     }
 
     /// Android `AssistantPrompt.context`: any-token matches first, then what is on now / next.
@@ -416,6 +429,8 @@ extension AssistantModel {
         let bundle = ctx.bundle
         let zone = bundle.event.timeZone
         var header = ["NOW: " + AssistantText.format(ctx.now, "EEEE, MMMM d, h:mm a", zone, ctx.locale) + " (event time, \(zone.identifier))"]
+        // API-037: what the chat was opened from, right after NOW (kept when the budget trims, like the header).
+        if let open = ctx.open { header.append(open.openLine(bundle, locale: ctx.locale)) }
         header.append("EVENT: \(clean(bundle.event.name)) — \(AssistantSearch.eventDetail(bundle.event, locale: ctx.locale))")
         let facts = freshSession ? (eventInfo(bundle).map { ["EVENT INFO: " + $0] } ?? []) : []
         let rows = ctx.schedule.rows(bundle, now: ctx.now).filter { !$0.ended }.prefix(12).map { row in
@@ -424,9 +439,9 @@ extension AssistantModel {
         let saved = ctx.schedule.savedPlaceIds.prefix(6).compactMap { id in bundle.location(id).map { "[l\(id)] \(clean($0.name)) (saved, no time)" } }
         let scheduleLine = "MY SCHEDULE: " + ((rows + saved).isEmpty ? "empty" : (rows + saved).joined(separator: "; "))
         var memory: [String] = []
-        let shown = ctx.memory.shown.prefix(8).enumerated().compactMap { index, ref -> String? in
+        let shown = ctx.memory.currentShown.prefix(8).enumerated().compactMap { index, ref -> String? in
             guard let name = ref.name(bundle) else { return nil }
-            return "\(index + 1). [\(ref.code)] \(clean(name))" + (ref == ctx.memory.focus ? " (it)" : "")
+            return "\(index + 1). [\(ref.code)] \(clean(name))" + (ref == ctx.memory.currentFocus ? " (it)" : "")
         }
         if !shown.isEmpty { memory.append("SHOWN (\"it\", \"that\", \"the second one\" refer to these): " + shown.joined(separator: "; ")) }
         let history = freshSession ? conversation.promptLines() : []

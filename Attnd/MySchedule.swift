@@ -28,6 +28,9 @@ import Foundation
 /// The words of My schedule shared by the pure rules and the UI.
 enum MyScheduleTitle {
     static let title = "My Schedule"
+    /// API-038 (my-schedule.md §5): the empty state, with an outline heart in the accent colour, on
+    /// Home's "Up Next in My Schedule", the chat's My schedule / Your Day and the Schedule tab.
+    static let empty = "Tap the heart on any item or place to add it to your schedule."
 
     /// "5 min before", "1 hour before".
     static func reminder(_ minutes: Int) -> String {

@@ -48,7 +48,7 @@ private struct PlanButtonModifier: ViewModifier {
                         // button on the Duo's outer display; the shape is now drawn in one place).
                         GlassEffectContainer {
                             FloatingPlanButton(peek: appState.planButtonPeek) {
-                                appState.openPlanPage()
+                                appState.openPlanPage(fromButton: true)
                             }
                         }
                         .debugFloatingFrame("plan_button")
@@ -60,6 +60,37 @@ private struct PlanButtonModifier: ViewModifier {
                 .ignoresSafeArea(.keyboard)
             }
         }
+    }
+}
+
+extension View {
+    /// API-037: `ref` is open for Ask Attnd while this view is on screen (item, place or update detail).
+    func tracksOpenDetail(_ ref: EntityRef) -> some View {
+        modifier(OpenDetailTracker(ref: ref))
+    }
+}
+
+private struct OpenDetailTracker: ViewModifier {
+    let ref: EntityRef
+    @Environment(AppState.self) private var appState
+    @State private var registered: EntityRef?
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { register(ref) }
+            .onDisappear { unregister() }
+            .onChange(of: ref) { _, new in if registered != nil { register(new) } }
+    }
+
+    private func register(_ ref: EntityRef) {
+        unregister()
+        appState.detailAppeared(ref)
+        registered = ref
+    }
+
+    private func unregister() {
+        if let registered { appState.detailDisappeared(registered) }
+        registered = nil
     }
 }
 
@@ -316,6 +347,12 @@ private struct PlanChatView: View {
             // clears them, and the keyboard moves the inset with its own animation (no offsets).
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 8) {
+                    // API-037: what the chat was opened with, while it is the subject.
+                    if let name = assistant.openChipName {
+                        OpenFocusChip(name: name) { assistant.dropOpenFocus() }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 6)
+                    }
                     if !chips.isEmpty, assistant.busy == nil {
                         ChipRow(chips: chips.enumerated().map { ChipItem(id: String($0.offset), label: $0.element.label) }) { item in
                             guard let index = Int(item.id), index < chips.count else { return }
@@ -377,6 +414,36 @@ private struct PlanChatView: View {
             await Task.yield()
             withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { proxy.scrollTo("bottom", anchor: .bottom) }
         }
+    }
+}
+
+/// API-037: "Asking about Juniper Lane" with a close button ("Stop asking about Juniper Lane").
+private struct OpenFocusChip: View {
+    let name: String
+    let close: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "scope")
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
+            Text(AssistantOpenContext.chipText(name))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Button(action: close) {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 28, minHeight: 28)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(AssistantOpenContext.closeLabel(name))
+        }
+        .font(.footnote.weight(.semibold))
+        .padding(.leading, 10)
+        .padding(.trailing, 2)
+        .padding(.vertical, 2)
+        .background(.thinMaterial, in: .capsule)
     }
 }
 

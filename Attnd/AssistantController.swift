@@ -101,6 +101,12 @@ final class AssistantController {
     /// API-033: turns reported in this chat ("Reported" instead of the report button); not kept.
     private(set) var reportedTurns: Set<Int> = []
 
+    /// API-037: what the floating button opened the chat from (nil: not opened by it yet).
+    private(set) var openContext: AssistantOpenContext?
+    /// The item / place / update it was opened with while it is still the subject (the chip
+    /// "Asking about <name>"); nil for a tab, after the chip's close button or a turn about something else.
+    private(set) var openFocus: EntityRef?
+
     @ObservationIgnored weak var appState: AppState?
     @ObservationIgnored private(set) var eventId: Int?
     @ObservationIgnored private var nextId = 1
@@ -131,7 +137,8 @@ final class AssistantController {
         guard let eventId, let appState, !ScreenshotMode.isActive, !reportedTurns.contains(turn.id),
               let answer = reportableText(turn),
               let request = AnswerReport.request(answer: answer, question: turn.input, reason: reason, note: note,
-                                                 deviceId: appState.deviceId, appVersion: APIClient.shared.appVersion)
+                                                 deviceId: appState.deviceId, appVersion: APIClient.shared.appVersion,
+                                                 context: openContext?.report)
         else { return }
         reportedTurns.insert(turn.id)
         Task {
@@ -179,6 +186,8 @@ final class AssistantController {
         pagePath = NavigationPath()
         transcript = []
         reportedTurns = []
+        openContext = nil
+        openFocus = nil
         focusPending = false
         draft = ""
         stage = nil
@@ -193,7 +202,11 @@ final class AssistantController {
     /// What the router, the model prompt and the validator use. nil outside an event.
     func context(now: Date = .now) -> RouterContext? {
         guard let appState, let bundle = appState.currentBundle else { return nil }
-        return RouterContext(
+        var memory = appState.planner.conversation(bundle.event.id).memory
+        memory.opened = openFocus.flatMap { $0.exists(bundle) ? $0 : nil }
+        // The OPEN line while the open entity is the subject (a tab: while the chat is open from it).
+        let open = openContext.flatMap { $0.kind == .tab || memory.opened != nil ? $0 : nil }
+        var ctx = RouterContext(
             bundle: bundle,
             likes: appState.likeSet,
             plan: appState.planner.plan.flatMap { $0.isEmpty ? nil : $0 },
@@ -206,8 +219,10 @@ final class AssistantController {
             units: DistanceText.usesImperial() ? .imperial : .metric,
             locale: .current,
             schedule: appState.mySchedule,
-            memory: appState.planner.conversation(bundle.event.id).memory
+            memory: memory
         )
+        ctx.open = open
+        return ctx
     }
 
     private func userPoint(now: Date) -> Coordinate? {
@@ -231,7 +246,13 @@ final class AssistantController {
 
     /// The "My plan" button (and every "show my plan"): opens the plan page. Without a plan the
     /// keyboard comes up.
-    func openPage() {
+    func openPage(from open: AssistantOpenContext? = nil) {
+        if let open, let bundle = appState?.currentBundle {
+            // API-037: the item / place / update becomes the focus; a tab sets none (an older open focus goes).
+            openContext = open
+            openFocus = open.ref.flatMap { $0.exists(bundle) ? $0 : nil }
+            if openFocus == nil, open.kind != .tab { openContext = AssistantOpenContext(kind: .tab, tab: open.tab) }
+        }
         guard !pageOpen else { return }
         AppLog.debug(.uiScreen, "Plan page", ["name": "plan"])
         pageOpen = true
@@ -245,6 +266,19 @@ final class AssistantController {
         proposal = nil
         pagePath = NavigationPath()
         blurSerial += 1
+    }
+
+    /// The chip's close button ("Stop asking about …"): the memory falls back to what the turns showed.
+    func dropOpenFocus() {
+        guard openFocus != nil else { return }
+        openFocus = nil
+        AppLog.debug(.uiAction, "Open focus dropped", ["name": "assistant_open_drop"])
+    }
+
+    /// The chip above the composer: the open entity's name while it is the subject (never for a tab).
+    var openChipName: String? {
+        guard let openFocus, let bundle = appState?.currentBundle else { return nil }
+        return openFocus.name(bundle)
     }
 
     /// The cover's own dismissal (swipe, Esc) as a binding.
@@ -340,6 +374,7 @@ final class AssistantController {
             "ms": .int((ContinuousClock.now - started).wholeMilliseconds), "blocks": 0, "fallback": false,
         ]
         if let input { fields.merge(LogRedaction.textFields(input)) { _, new in new } }
+        if let openContext { fields["opened"] = .string(openContext.kind.rawValue) }
         AppLog.info(.assistantTurn, "Assistant turn (plan proposal)", fields)
         if let input { remember(ctx.bundle.event.id, input, AssistantTurn(blocks: [.text(p.text)])) }
     }
@@ -440,6 +475,7 @@ final class AssistantController {
         ]
         if modelTried { fields["tool_calls"] = .int(toolCalls) }
         if let input { fields.merge(LogRedaction.textFields(input)) { _, new in new } }
+        if let openContext { fields["opened"] = .string(openContext.kind.rawValue) }
         AppLog.info(.assistantTurn, "Assistant turn (\(source == .model ? "model" : "rules"))", fields)
         remember(ctx.bundle.event.id, input, AssistantTurn(blocks: validated, actions: turn.actions))
     }
@@ -536,7 +572,10 @@ final class AssistantController {
         var conversation = appState.planner.conversation(eventId)
         if let input { conversation = conversation.with(ConversationTurn(fromUser: true, text: input)) }
         conversation = conversation.with(ConversationTurn(fromUser: false, text: AssistantFlow.replyText(turn, bundle)))
+        // API-037: a turn whose answer is about another entity ends the open focus (the chip goes).
+        conversation.memory.opened = openFocus
         conversation = conversation.remembering(turn)
+        openFocus = conversation.memory.opened
         appState.planner.setConversation(conversation, eventId: eventId)
     }
 

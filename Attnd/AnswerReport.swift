@@ -32,9 +32,11 @@ struct AnswerReportRequest: Encodable, Equatable, Sendable {
     var deviceId: String?
     var platform = "ios"
     var appVersion: String?
+    /// API-037: what the chat was opened from (`AssistantOpenContext.report`); left out when unknown.
+    var context: AnswerReportContext? = nil
 
     enum CodingKeys: String, CodingKey {
-        case answer, question, reason, note, platform
+        case answer, question, reason, note, platform, context
         case deviceId = "device_id"
         case appVersion = "app_version"
     }
@@ -49,6 +51,7 @@ struct AnswerReportRequest: Encodable, Equatable, Sendable {
         try c.encodeIfPresent(deviceId, forKey: .deviceId)
         try c.encode(platform, forKey: .platform)
         try c.encodeIfPresent(appVersion, forKey: .appVersion)
+        try c.encodeIfPresent(context, forKey: .context)
     }
 }
 
@@ -102,13 +105,13 @@ enum AnswerReport {
     /// The request: nil when the answer has no visible text (nothing to report). The note is trimmed and cut
     /// at 1,000 characters; an empty one is left out.
     static func request(answer: String, question: String?, reason: AnswerReportReason?, note: String,
-                        deviceId: String?, appVersion: String?) -> AnswerReportRequest? {
+                        deviceId: String?, appVersion: String?, context: AnswerReportContext? = nil) -> AnswerReportRequest? {
         let answer = answer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !answer.isEmpty else { return nil }
         let note = String(note.trimmingCharacters(in: .whitespacesAndNewlines).prefix(noteLimit))
         let question = question?.trimmingCharacters(in: .whitespacesAndNewlines)
         return AnswerReportRequest(answer: answer, question: question?.isEmpty == false ? question : nil,
                                    reason: reason?.rawValue, note: note.isEmpty ? nil : note,
-                                   deviceId: deviceId, appVersion: appVersion)
+                                   deviceId: deviceId, appVersion: appVersion, context: context)
     }
 }

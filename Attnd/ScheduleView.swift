@@ -439,6 +439,8 @@ struct ScheduleItemDetailView: View {
             HeartToolbarItem(target: .scheduleItem(item.id), appState: appState)
         }
         .task(id: item.id) { appState.track(.scheduleItemView, id: item.id) }
+        // API-037: open for Ask Attnd while shown (beside the list on a wide window too).
+        .tracksOpenDetail(EntityRef(kind: .schedule, id: item.id))
         // Distance + arrow to the item's location.
         .usesUserLocation(heading: true)
     }
@@ -603,6 +605,12 @@ private struct MyScheduleSection: View {
             let rows = appState.mySchedule.sectionRows(bundle, now: now)
             let saved = appState.mySchedule.savedPlaceIds.compactMap { bundle.location($0) }
             let changes = appState.scheduleOrganizerChanges
+            // API-038: nothing in My schedule (no items, no saved places): one row with the heart hint.
+            if appState.mySchedule.isEmpty && changes.isEmpty {
+                Section {
+                    MyScheduleHeartHint()
+                }
+            }
             if !rows.isEmpty || !changes.isEmpty {
                 Section {
                     ForEach(changes) { change in

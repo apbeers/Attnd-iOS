@@ -48,11 +48,19 @@ struct EvalActionExpect: Decodable {
     var target: String?
 }
 
+/// API-037: the chat is opened from this item ("schedule_item", name + start) or place ("location", name).
+struct EvalOpened: Decodable {
+    var type: String
+    var name: String
+    var start: String?
+}
+
 struct EvalQuestion: Decodable {
     var id: String
     var text: String
     var category: String
     var follows: [String]?
+    var openedFrom: EvalOpened?
     var critical: Bool?
     var expect: EvalExpect
     var expectModel: EvalExpect?
@@ -61,6 +69,7 @@ struct EvalQuestion: Decodable {
 
     enum CodingKeys: String, CodingKey {
         case id, text, category, follows, critical, expect, notes
+        case openedFrom = "opened_from"
         case expectModel = "expect_model", expectRouter = "expect_router"
     }
 }
@@ -165,7 +174,32 @@ struct AssistantEvalRunner {
         var ctx: RouterContext
         var conversation = AssistantConversation()
         var proposal: PlanProposal?
+        /// API-037: what the chat was opened from (the OPEN line while its entity is the subject).
+        var open: AssistantOpenContext?
         init(_ ctx: RouterContext) { self.ctx = ctx }
+    }
+
+    /// Opens the chat from the question's `opened_from` item / place, as the app's floating button does.
+    func open(_ from: EvalOpened, _ c: Conversation) {
+        let bundle = c.ctx.bundle
+        let context: AssistantOpenContext
+        switch from.type {
+        case "schedule_item":
+            let start = from.start.flatMap(ISODate.parse)
+            guard let item = bundle.schedule.first(where: { $0.name == from.name && (start == nil || $0.startTime == start) }) else {
+                fatalError("eval: opened_from \(from.name) not in the bundle")
+            }
+            context = AssistantOpenContext(kind: .scheduleItem, id: item.id, tab: "schedule")
+        case "location":
+            guard let location = bundle.locations.first(where: { $0.name == from.name }) else {
+                fatalError("eval: opened_from \(from.name) not in the bundle")
+            }
+            context = AssistantOpenContext(kind: .location, id: location.id, tab: "locations")
+        default:
+            fatalError("eval: opened_from type \(from.type)")
+        }
+        c.open = context
+        c.conversation.memory.open(context.ref)
     }
 
     func run(_ question: EvalQuestion) async -> EvalOutcome {
@@ -175,6 +209,7 @@ struct AssistantEvalRunner {
             guard let earlier = catalogue.question(id) else { fatalError("eval: \(question.id) follows unknown \(id)") }
             _ = await turn(earlier.text, conversation)
         }
+        if let from = question.openedFrom { open(from, conversation) }
         return await turn(question.text, conversation)
     }
 
@@ -212,6 +247,7 @@ struct AssistantEvalRunner {
         let started = Date()
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         c.ctx.memory = c.conversation.memory
+        c.ctx.open = c.open.flatMap { $0.kind == .tab || c.conversation.memory.opened != nil ? $0 : nil }
         let ctx = c.ctx
         var out = EvalOutcome(path: "router")
         func done(_ o: EvalOutcome, input: String?, turn: AssistantTurn?) -> EvalOutcome {

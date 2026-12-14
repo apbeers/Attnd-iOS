@@ -130,6 +130,7 @@ enum LogEvent: String, CaseIterable, Sendable {
     case uiErrorShown = "ui.error.shown"
     case uiHang = "ui.hang"
     case uiLayoutLoop = "ui.layout_loop"
+    case uiLinkTap = "ui.link_tap"
     case uiScreen = "ui.screen"
 
     /// The category the event is logged in (error.caught may be logged in the caller's category).
@@ -263,6 +264,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .uiErrorShown: return .ui
         case .uiHang: return .ui
         case .uiLayoutLoop: return .ui
+        case .uiLinkTap: return .ui
         case .uiScreen: return .ui
         }
     }
@@ -397,6 +399,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .uiErrorShown: return .warning
         case .uiHang: return .warning
         case .uiLayoutLoop: return .warning
+        case .uiLinkTap: return .info
         case .uiScreen: return .debug
         }
     }
@@ -532,6 +535,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .uiErrorShown: return ["kind"]
         case .uiHang: return ["ms"]
         case .uiLayoutLoop: return ["view", "changes"]
+        case .uiLinkTap: return ["target", "kind"]
         case .uiScreen: return ["name"]
         }
     }
@@ -548,7 +552,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .assistantPromptTrimmed: return ["dropped", "tokens", "budget"]
         case .assistantReport: return ["result", "reason", "answer_len"]
         case .assistantRequest: return ["kind", "name", "ms", "ok", "results", "query_len"]
-        case .assistantTurn: return ["path", "intent", "ms", "blocks", "query_len", "fallback", "tool_calls"]
+        case .assistantTurn: return ["path", "intent", "ms", "blocks", "query_len", "fallback", "tool_calls", "opened"]
         case .authAttestFailed: return ["kind", "error", "domain", "code", "status", "retry_after_s"]
         case .authAttestFinished: return ["kind", "ms", "ok", "status"]
         case .authAttestStarted: return ["kind"]
@@ -666,6 +670,7 @@ enum LogEvent: String, CaseIterable, Sendable {
         case .uiErrorShown: return ["kind", "status"]
         case .uiHang: return ["ms"]
         case .uiLayoutLoop: return ["view", "changes"]
+        case .uiLinkTap: return ["target", "kind", "id", "host"]
         case .uiScreen: return ["name", "id"]
         }
     }

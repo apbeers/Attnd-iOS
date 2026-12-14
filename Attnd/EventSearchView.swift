@@ -333,6 +333,8 @@ struct EventInfoView: View {
                         subject: .event(event)
                     )
                 }
+                // API-036: the event info page ends with the organizer and sponsors.
+                InvolvedSection(parties: event.context?.involved ?? [])
             }
         }
         .navigationTitle(appState.currentEvent?.name ?? "Event")

@@ -224,7 +224,7 @@ final class BusinessLogicTests: XCTestCase {
     func testUsageMetric_WireNames() {
         XCTAssertEqual(UsageMetric.allCases.map(\.rawValue), [
             "app_open", "tab_view", "location_view", "schedule_item_view", "notification_open", "search", "refresh",
-            "location_heart", "location_unheart", "schedule_item_heart", "schedule_item_unheart",
+            "location_heart", "location_unheart", "schedule_item_heart", "schedule_item_unheart", "link_tap",
             "perf_launch_cold", "perf_launch_warm", "perf_bundle_fetch", "perf_bundle_304", "perf_api_error",
             "perf_push_refresh_delay", "perf_live_start_fail", "perf_planner_ms", "perf_map_first_render",
         ])

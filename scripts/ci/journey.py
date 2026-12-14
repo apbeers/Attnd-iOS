@@ -845,12 +845,22 @@ def go_offline(J):
         assert not missing, f'the stored event lacks {missing}'
 
 
-def live_check(J, m):
+# Live changes this phone sees only as they happen: the hearts of live.setup, then My schedule's organizer changes.
+LIVE_AS_THEY_HAPPEN = ('live.setup', 'live.item_move', 'live.item_cancel')
+
+
+def live_check(J, m, late=False):
     step, d = m['step'], m.get('detail') or {}
     eid, zone = J.run['event']['id'], J.run['event'].get('time_zone')
     with J.step(step) as facts:
         if m['status'] != 'done':
             raise Skip(f'the web step {m["status"]}: {(m.get("detail") or {}).get("detail", "")[:200]}')
+        if late and step in LIVE_AS_THEY_HAPPEN:
+            # The simulator was ready after the web made this change (a slow macOS runner: journey 49195239192 booted
+            # for 6 min and built for 6, then found one live item already cancelled). Like a late console step it
+            # can't be seen as it happened; the urgent one and offline are still checked (state).
+            facts['late'] = True
+            raise Skip('late: the web made this live change before this phone was ready')
         if step == 'live.offline':
             if not J.offline:
                 raise Skip('the web finished the offline step before this phone went offline')
@@ -921,7 +931,7 @@ def follow(J, minutes, tasks=()):
                 continue
             done.add(m['step'])
             if m['step'] in LIVE:
-                live_check(J, m)
+                live_check(J, m, late=bool(ready_seq) and m['seq'] < ready_seq)
             else:
                 check_step(J, m, late=bool(ready_seq) and m['seq'] < ready_seq, fresh=fresh)
             checked = True

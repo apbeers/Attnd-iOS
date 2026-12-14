@@ -64,8 +64,8 @@ struct ConversationContext: Hashable, Sendable {
             focus = first
         }
         if let action = turn.actions.first { lastAction = action.name.key }
-        // An answer about another entity ends the open focus (the chip goes away by itself).
-        if let opened, let turnFocus = acted ?? refs.first, turnFocus != opened { self.opened = nil }
+        // An answer that shows (or acts on) any other entity ends the open focus, as on Android.
+        if let opened, (refs + [acted].compactMap { $0 }).contains(where: { $0 != opened }) { self.opened = nil }
     }
 
     /// The entities a block shows, in order (cards, lists, timelines, pins, chips' targets).

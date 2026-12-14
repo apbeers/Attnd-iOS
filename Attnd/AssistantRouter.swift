@@ -121,7 +121,7 @@ enum AssistantRouter {
 
         // API-037: the chat was opened with an item / place / update: subject-less questions are about it.
         if let turn = openTurn(said, ctx) { return turn }
-        let cmd = openRewrite(said, ctx)
+        let cmd = said
 
         if cmd == "undo" || cmd == "undo that" {
             guard plan != nil else { return noPlan(ctx) }
@@ -1661,8 +1661,9 @@ extension AssistantRouter {
         return ref
     }
 
-    private static let openWhen = #"^(?:so )?(?:when|what time)(?: (?:is|s|does|do|will|did))?(?: (?:it|that|this|this one|that one|they|the show|the set))?(?: (?:start|starts|begin|begins|play|playing|on|happen|happening|kick off|go on))?$"#
-    private static let openWhere = #"^(?:so )?where(?: (?:is|s|are|does|do|will))?(?: (?:it|that|this|this one|that one|they|the show|the set))?(?: (?:at|located|happening|playing|be|take place))?$"#
+    // The same forms as Android's OPEN_WHEN / OPEN_WHERE (assistant-open.md, Router details).
+    private static let openWhen = #"^(?:when|what time)(?: (?:is|does|do|will|s))?(?: (?:it|this|that|they|this one|that one))?(?: (?:start|starts|begin|begins|play|on|open|opens|happen|happening))?$"#
+    private static let openWhere = #"^where(?: (?:is|s|are|does|do))?(?: (?:it|this|that|they|this one|that one))?(?: (?:at|located|playing|happening|on))?$"#
 
     /// "when does it start" / "what time" and "where is it" about the open item: the shared sentences
     /// ("Juniper Lane starts at 7:00 PM on Saturday at Panther Island Pavilion." with its card; "Juniper
@@ -1671,18 +1672,25 @@ extension AssistantRouter {
         guard let ref = openFocus(ctx) else { return nil }
         let bundle = ctx.bundle
         let zone = bundle.event.timeZone
-        if Rx.matches(openWhen, cmd), ref.kind == .schedule, let item = bundle.scheduleItem(ref.id), let start = item.startTime {
-            let place = bundle.location(item.locationId)?.name ?? item.locationName
+        if cmd != "what time is it", Rx.matches(openWhen, cmd) {
+            guard ref.kind == .schedule, let item = bundle.scheduleItem(ref.id), let start = item.startTime else { return nil }
+            let place = (bundle.location(item.locationId)?.name ?? item.locationName).flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
             let at = place.map { " at \($0)" } ?? ""
-            let text = "\(item.name) starts at \(AssistantText.format(start, "h:mm a", zone, ctx.locale)) on \(AssistantText.format(start, "EEEE", zone, ctx.locale))\(at)."
+            let verb = start > ctx.now ? "starts" : "started"
+            let text = "\(item.name) \(verb) at \(AssistantText.format(start, "h:mm a", zone, ctx.locale)) on \(AssistantText.format(start, "EEEE", zone, ctx.locale))\(at)."
             return done(.facts, [.text(text), .itemCard(id: item.id), chips(entityChips(ref, ctx))], ctx)
         }
         if Rx.matches(openWhere, cmd) {
             switch ref.kind {
             case .schedule:
-                guard let item = bundle.scheduleItem(ref.id), let place = bundle.location(item.locationId) else { return nil }
+                guard let item = bundle.scheduleItem(ref.id) else { return nil }
+                let place = bundle.location(item.locationId)
+                guard let name = place?.name ?? item.locationName.flatMap({ $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }) else { return nil }
+                guard let place else {
+                    return done(.facts, [.text("\(item.name) is at \(name)."), .itemCard(id: item.id), chips(entityChips(ref, ctx))], ctx)
+                }
                 let placeRef = EntityRef(kind: .location, id: place.id)
-                return done(.facts, [.text("\(item.name) is at \(place.name)."), .placeCard(id: place.id), chips(entityChips(placeRef, ctx))], ctx)
+                return done(.facts, [.text("\(item.name) is at \(name)."), .placeCard(id: place.id), chips(entityChips(placeRef, ctx))], ctx)
             case .location:
                 return done(.facts, [.placeCard(id: ref.id), chips(entityChips(ref, ctx))], ctx)
             case .update:
@@ -1690,18 +1698,6 @@ extension AssistantRouter {
             }
         }
         return nil
-    }
-
-    /// Commands with no subject while something is open name it ("add" → "add it", "remind me" → "remind me
-    /// about it", "take me there" → "directions to it"), so the usual rules act on the open entity.
-    static func openRewrite(_ cmd: String, _ ctx: RouterContext) -> String {
-        guard openFocus(ctx) != nil else { return cmd }
-        if Rx.matches(#"^(?:add|save|book|heart)(?: (?:to|in) (?:my )?(?:schedule|plan))?$"#, cmd) { return "add it" }
-        if let m = Rx.find(#"^remind me(?: (\d{1,3}) (?:min|mins|minutes) before)?$"#, cmd) {
-            return m[1].isEmpty ? "remind me about it" : "remind me \(m[1]) min before it"
-        }
-        if Rx.matches(#"^(?:take me there|directions|get directions|how do i get there|navigate there|navigate)$"#, cmd) { return "directions to it" }
-        return cmd
     }
 
     /// "When is it", "where is that": the thing the conversation just showed.

@@ -690,15 +690,11 @@ struct HomeAboutCard: View {
             let display = AboutCardText.display(summary: event.aboutSummary,
                                                 full: AboutText.merged(description: event.description, about: event.context?.about))
             let parties = event.context?.involved ?? []
-            let homeHasLinks = appState.layoutSections(.home).contains { $0.type == "links" }
-            let links = homeHasLinks ? [] : (event.context?.links ?? [])
-            if display != nil || !parties.isEmpty || !links.isEmpty {
+            // The event's own links stay in Home's `links` section (as on Android), so they never show twice.
+            if display != nil || !parties.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     BlockTitle(title: title)
                     if let display { text(display, eventId: event.id) }
-                    ForEach(links, id: \.url) { link in
-                        LinkRow(link: link, target: .event)
-                    }
                     InvolvedList(parties: parties)
                         .padding(.top, parties.isEmpty ? 0 : 4)
                 }

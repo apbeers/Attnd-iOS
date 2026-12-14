@@ -157,10 +157,11 @@ window counts; an update jumped to on the Updates tab), else the Map tab's open 
 (Options while its sheet shows). The item / place / update becomes `ConversationContext.opened` (the focus and first in
 `shown`; kept by the controller as `openFocus`, not stored); the router answers "when does it start" / "what time" and
 "where is it" about it first (`AssistantRouter.openTurn`: "Juniper Lane starts at 7:00 PM on Saturday at Panther Island
-Pavilion." with the item card; "Juniper Lane is at Panther Island Pavilion." with the place card) and names it in bare
-commands ("add", "remind me", "take me there": `openRewrite`); everything else resolves "it" / "this" / "they" to it.
-The chip **Asking about <name>** with its close button ("Stop asking about <name>") shows above the composer while it
-is the subject; an answer about another entity or the close button ends it. The model prompt gets the `OPEN:` line
+Pavilion." with the item card, "started" once it began, not "what time is it"; "Juniper Lane is at Panther Island
+Pavilion." with the place card; the same forms as Android, see the shared Router details); everything else resolves
+"it" / "this" / "they" to it ("add this"). The chip **Asking about <name>** with its close button ("Stop asking about
+<name>") shows above the composer while it is the subject; an answer that shows another entity or the close button
+ends it. The model prompt gets the `OPEN:` line
 after NOW (≤ 160, kept when trimming) and the open item leads ITEMS. Reports send `context`; `assistant.turn` logs
 `opened`. The eval's `open.*` questions run with `opened_from`.
 

@@ -66,7 +66,8 @@ summary.md go to `JOURNEY_OUT` (artifact `journey-ios-<run>`); each step's `reac
 thread (its final mark waits for it), so a step no longer waits ~3–4 s for those. journey.sh prints when the simulator
 booted and the build finished (building for the generic destination during the boot was slower: the warm build
 needs the CPU the boot takes). journey.yml keeps Xcode's compilation cache between runs (`COMPILATION_CACHE_DIR`, as
-ios.yml does). A simctl call that doesn't answer fails its step, not the participant; anything that still stops the
+ios.yml does). An install the simulator cancels (IXErrorDomain, e.g. clipserviced still finishing the clip's uninstall) is tried
+again twice, 5 s apart. A simctl call that doesn't answer fails its step, not the participant; anything that still stops the
 script posts `app.ready` failed and `participant.done`, so the web participant doesn't wait out its timeouts. Once
 simctl refuses the silent push (CI simulators answer UNErrorDomain 1401), the console steps refresh by relaunch only.
 `JOURNEY_DRY_RUN=1 python3 scripts/ci/journey.py` runs on Linux against a real dev run with a

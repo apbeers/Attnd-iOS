@@ -277,7 +277,17 @@ class Simulator:
         """Nothing of the app or the clip left on the simulator, then a clean install of `bundle`."""
         for b in (APP_ID, CLIP_ID):
             self.simctl('uninstall', self.udid, b, check=False)
-        self.simctl('install', self.udid, self.clip if bundle == CLIP_ID else self.app)
+        # clipserviced finishes the App Clip's uninstall on its own time and can cancel the install that follows
+        # ("Uninstall requested error", IXErrorDomain 24: journey #57, Dec 21, 2026): wait and install again.
+        for attempt in range(3):
+            try:
+                self.simctl('install', self.udid, self.clip if bundle == CLIP_ID else self.app)
+                break
+            except RuntimeError as exc:
+                if attempt == 2 or 'IXErrorDomain' not in str(exc):
+                    raise
+                print(f'  (install cancelled by the simulator, again in 5 s: {str(exc)[:120]})', flush=True)
+                time.sleep(5)
         # No location prompt over the screens: granted (the location itself is the device's: `locate`, once).
         # Not for the App Clip: `simctl privacy` hung on it (Dec 8, 2026).
         try:
